@@ -1,0 +1,15 @@
+DIIAI-19 Local Assistant Reference Notes
+
+Project Owner: Aryan
+Course / Track: DII AI Assignments (Module 19)
+Default Runtime Endpoints:
+- Ollama API Host: http://localhost:11434
+- Default Chat Model: llama3.2
+- Default Embedding Model: nomic-embed-text
+- Default Top-K Retrieval: 3 chunks
+
+Operational Guidelines:
+1. Keep secrets such as GEMINI_API_KEY in a local .env file that is excluded from Git.
+2. Always cite the source document filename (for example, local_rag_architecture.md or assignment_guidelines.txt) when answering questions based on retrieved context.
+3. Re-index documents (--reindex) whenever files in docs/ are added, modified, or removed.
+4. Close MCP client sessions cleanly in a try/finally block or async context manager to avoid orphan background processes.

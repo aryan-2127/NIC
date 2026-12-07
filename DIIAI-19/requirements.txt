@@ -1,0 +1,6 @@
+agentscope[model-gemini]
+python-dotenv
+ollama
+mcp
+chromadb
+pypdf
