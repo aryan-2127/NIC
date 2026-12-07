@@ -1,0 +1,20 @@
+# Environment variables and secrets
+.env
+**/.env
+*.env.local
+
+# Python artifacts
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+
+# Local vector store / ChromaDB artifacts
+.chroma_db/
+**/.chroma_db/
+chroma_db/
+**/chroma_db/
+*.sqlite3
