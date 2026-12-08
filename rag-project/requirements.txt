@@ -1,15 +1,31 @@
+# ── Core framework ────────────────────────────────────────────────────────────
 agentscope[model-gemini]
 python-dotenv
+
+# ── Web server ─────────────────────────────────────────────────────────────────
+# Starlette + Uvicorn power the web UI and SSE streaming endpoint
+starlette
+uvicorn
+
+# ── LLM / embedding ───────────────────────────────────────────────────────────
 ollama
-mcp
+
+# ── Vector store ──────────────────────────────────────────────────────────────
 chromadb
-pypdf
-# PDF rich extraction — text layers, tables, and image inventory
+
+# ── MCP protocol ──────────────────────────────────────────────────────────────
+mcp
+
+# ── Document loading ──────────────────────────────────────────────────────────
+# PDF: text layer extraction (primary) + fallback
 pymupdf
 pymupdf4llm
-# Image extraction & OCR (Tesseract must be installed separately for OCR)
-# Install Tesseract: https://github.com/UB-Mannheim/tesseract/wiki
+pypdf
+pdfplumber
+
+# Image OCR (Tesseract must be installed separately on the OS)
+# Windows: https://github.com/UB-Mannheim/tesseract/wiki
+# Linux:   sudo apt install tesseract-ocr
 Pillow
 pytesseract
-pdfplumber
 pdf2image

@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import operator
 import os
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
@@ -73,10 +73,12 @@ def read_doc(filename: str) -> str:
     return read_document_text(target)
 
 
+_IST = timezone(timedelta(hours=5, minutes=30), name="IST")
+
 @mcp_server.tool()
 def get_current_datetime() -> str:
-    """Return the current local date and time in ISO-8601 format."""
-    return datetime.now().astimezone().isoformat(timespec="seconds")
+    """Return the current date and time in Indian Standard Time (IST, UTC+5:30)."""
+    return datetime.now(_IST).isoformat(timespec="seconds")
 
 
 @mcp_server.tool()

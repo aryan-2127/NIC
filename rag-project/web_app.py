@@ -10,15 +10,18 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
+import json
+
 from agentscope.agent import Agent, ReActConfig
+from agentscope.event import ReplyEndEvent, TextBlockDeltaEvent, TextBlockEndEvent
 from agentscope.message import UserMsg
 from agentscope.permission import PermissionContext
 from agentscope.permission._types import PermissionMode
 from agentscope.state import AgentState
-from agentscope.tool import Toolkit
+from agentscope.tool import FunctionTool, Toolkit
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse
+from starlette.responses import FileResponse, JSONResponse, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
@@ -29,6 +32,7 @@ from assistant_agent import (
 )
 from local_assistant.config import BASE_DIR, AssistantConfig, load_config
 from local_assistant.mcp import MCPServerConfig, MCPSessionManager
+from local_assistant.mcp.server import get_current_datetime as _get_current_datetime_fn
 from local_assistant.rag import RAGPipeline, format_context
 from local_assistant.rag.loader import SUPPORTED_EXTENSIONS, read_document_text
 
@@ -150,9 +154,6 @@ async def api_status(request: Request) -> JSONResponse:
     runtime: AppRuntime = request.app.state.runtime
     cfg = runtime.config
     ollama_ok = await asyncio.to_thread(_check_ollama_reachable, cfg.ollama_base_url)
-    gemini_configured = bool(
-        cfg.gemini_api_key and cfg.gemini_api_key != "your_gemini_api_key_here"
-    )
     docs = _list_docs_metadata(cfg.docs_dir)
     chunks_count = runtime.rag.store.count()
     mcp_tools = (
@@ -167,16 +168,11 @@ async def api_status(request: Request) -> JSONResponse:
     )
     return JSONResponse(
         {
-            "default_provider": cfg.llm_provider,
             "ollama": {
                 "reachable": ollama_ok,
                 "base_url": cfg.ollama_base_url,
                 "chat_model": cfg.ollama_chat_model,
                 "embed_model": cfg.ollama_embed_model,
-            },
-            "gemini": {
-                "configured": gemini_configured,
-                "model": cfg.gemini_model,
             },
             "rag": {
                 "chunks_count": chunks_count,
@@ -202,7 +198,7 @@ async def api_chat(request: Request) -> JSONResponse:
     if not question:
         return JSONResponse({"error": "Question cannot be empty."}, status_code=400)
 
-    provider = str(payload.get("provider") or runtime.config.llm_provider).lower()
+    provider = str(payload.get("provider") or "ollama").lower()
     use_rag = bool(payload.get("use_rag", True))
     use_mcp = bool(payload.get("use_mcp", True))
     top_k = max(1, min(10, int(payload.get("top_k", runtime.config.top_k))))
@@ -210,7 +206,7 @@ async def api_chat(request: Request) -> JSONResponse:
     async with runtime.lock:
         start_time = time.perf_counter()
         try:
-            model = build_chat_model(config=runtime.config, provider=provider)
+            model = build_chat_model(config=runtime.config)
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
@@ -251,7 +247,7 @@ async def api_chat(request: Request) -> JSONResponse:
                 tools=[build_rag_tool(runtime.rag, default_top_k=top_k)] if use_rag else [],
             )
 
-        state_key = f"{provider}:{'mcp' if use_mcp else 'nomcp'}"
+        state_key = f"{provider}:{'mcp' if use_mcp else 'nomcp'}:{'rag' if use_rag else 'norag'}:k{top_k}"
         agent = Agent(
             name="Assistant",
             system_prompt=SYSTEM_PROMPT,
@@ -271,11 +267,7 @@ async def api_chat(request: Request) -> JSONResponse:
             )
 
         latency_ms = round((time.perf_counter() - start_time) * 1000)
-        active_model = (
-            runtime.config.gemini_model
-            if provider == "gemini"
-            else runtime.config.ollama_chat_model
-        )
+        active_model = runtime.config.ollama_chat_model
 
         return JSONResponse(
             {
@@ -295,6 +287,122 @@ async def api_chat(request: Request) -> JSONResponse:
                 "model": active_model,
             }
         )
+
+
+async def api_chat_stream(request: Request) -> StreamingResponse:
+    """SSE streaming endpoint — emits tokens as they arrive from Ollama."""
+    runtime: AppRuntime = request.app.state.runtime
+    try:
+        payload = await request.json()
+    except Exception:
+        async def _err():
+            yield f"data: {json.dumps({'type': 'error', 'error': 'Invalid JSON body.'})}\n\n"
+        return StreamingResponse(_err(), media_type="text/event-stream")
+
+    question = str(payload.get("question", "")).strip()
+    if not question:
+        async def _err():
+            yield f"data: {json.dumps({'type': 'error', 'error': 'Question cannot be empty.'})}\n\n"
+        return StreamingResponse(_err(), media_type="text/event-stream")
+
+    use_rag    = bool(payload.get("use_rag", True))
+    use_mcp    = bool(payload.get("use_mcp", True))
+    top_k      = max(1, min(10, int(payload.get("top_k", runtime.config.top_k))))
+
+    async def event_generator():
+        async with runtime.lock:
+            start_time = time.perf_counter()
+
+            try:
+                model = build_chat_model(config=runtime.config)
+            except ValueError as exc:
+                yield f"data: {json.dumps({'type': 'error', 'error': str(exc)})}\n\n"
+                return
+
+            retrieved_chunks = []
+            sources: list[str] = []
+            prompt_text = question
+
+            if use_rag:
+                try:
+                    retrieved_chunks = await asyncio.to_thread(
+                        runtime.rag.retrieve, question, top_k
+                    )
+                    sources = sorted({c.source for c in retrieved_chunks})
+                    context_block = format_context(retrieved_chunks)
+                    prompt_text = (
+                        f"Retrieved Local Document Context:\n{context_block}\n\n"
+                        f"User Question: {question}\n\n"
+                        "Answer using the retrieved context above (and tools if needed), "
+                        "citing the relevant source filenames."
+                    )
+                except Exception as exc:
+                    yield f"data: {json.dumps({'type': 'error', 'error': f'RAG retrieval failed: {exc}'})}\n\n"
+                    return
+
+            if use_mcp and runtime.mcp_manager and runtime.mcp_manager.toolkit:
+                toolkit = runtime.mcp_manager.toolkit
+            else:
+                datetime_tool = FunctionTool(
+                    func=_get_current_datetime_fn,
+                    name="get_current_datetime",
+                    description="Return the current date and time in Indian Standard Time (IST, UTC+5:30).",
+                    is_read_only=True,
+                )
+                fallback_tools = [datetime_tool]
+                if use_rag:
+                    fallback_tools.append(build_rag_tool(runtime.rag, default_top_k=top_k))
+                toolkit = Toolkit(tools=fallback_tools)
+
+            state_key = f"{provider}:{'mcp' if use_mcp else 'nomcp'}:{'rag' if use_rag else 'norag'}:k{top_k}"
+            agent = Agent(
+                name="Assistant",
+                system_prompt=SYSTEM_PROMPT,
+                model=model,
+                toolkit=toolkit,
+                state=runtime.get_or_create_state(state_key),
+                react_config=ReActConfig(max_iters=6),
+            )
+
+            streamed_text = ""
+            try:
+                async for event in agent.reply_stream(UserMsg(name="User", content=prompt_text)):
+                    if isinstance(event, TextBlockDeltaEvent):
+                        streamed_text += event.delta
+                        yield f"data: {json.dumps({'type': 'delta', 'delta': event.delta})}\n\n"
+                    elif isinstance(event, TextBlockEndEvent):
+                        # Some models emit the full block text on end rather than
+                        # individual deltas (e.g. after a tool call turn).
+                        if not streamed_text and event.text:
+                            streamed_text = event.text
+                            yield f"data: {json.dumps({'type': 'delta', 'delta': event.text})}\n\n"
+                    elif isinstance(event, ReplyEndEvent):
+                        # Last-resort: if still nothing streamed, pull text from state
+                        if not streamed_text:
+                            msg = agent.state.get_reply_message("Assistant")
+                            if msg is not None:
+                                text = msg.get_text_content() or ""
+                                if text:
+                                    streamed_text = text
+                                    yield f"data: {json.dumps({'type': 'delta', 'delta': text})}\n\n"
+            except Exception as exc:
+                yield f"data: {json.dumps({'type': 'error', 'error': f'{type(exc).__name__}: {exc}'})}\n\n"
+                return
+
+            latency_ms = round((time.perf_counter() - start_time) * 1000)
+            active_model = runtime.config.ollama_chat_model
+
+            # Final frame carries metadata — sources, chunks, latency
+            yield f"data: {json.dumps({'type': 'done', 'sources': sources, 'chunks': [{'source': c.source, 'chunk_index': c.chunk_index, 'text': c.text, 'distance': round(c.distance, 4)} for c in retrieved_chunks], 'latency_ms': latency_ms, 'provider': 'ollama', 'model': active_model})}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 async def api_search(request: Request) -> JSONResponse:
@@ -431,6 +539,7 @@ routes = [
     Route("/", serve_index, methods=["GET"]),
     Route("/api/status", api_status, methods=["GET"]),
     Route("/api/chat", api_chat, methods=["POST"]),
+    Route("/api/chat/stream", api_chat_stream, methods=["POST"]),
     Route("/api/search", api_search, methods=["POST"]),
     Route("/api/reset", api_reset, methods=["POST"]),
     Route("/api/reindex", api_reindex, methods=["POST"]),

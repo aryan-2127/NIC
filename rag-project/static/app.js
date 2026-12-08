@@ -289,13 +289,23 @@ async function sendQuestion(question) {
   els.questionInput.style.height = "auto";
 
   appendMessage("user", escapeHtml(trimmed));
-  const pendingNode = appendMessage(
-    "assistant",
-    `<div class="typing-dots"><span></span><span></span><span></span></div>`
-  );
+
+  // Create the assistant bubble immediately — we'll stream into it
+  if (els.heroState) els.heroState.style.display = "none";
+  const wrapper = document.createElement("div");
+  wrapper.className = "msg assistant";
+  const bubble = document.createElement("div");
+  bubble.className = "msg-bubble";
+  bubble.innerHTML = `<div class="typing-dots"><span></span><span></span><span></span></div>`;
+  wrapper.appendChild(bubble);
+  els.chatStream.appendChild(wrapper);
+  els.chatStream.scrollTop = els.chatStream.scrollHeight;
+
+  let rawText = "";
+  let firstToken = true;
 
   try {
-    const res = await fetch("/api/chat", {
+    const res = await fetch("/api/chat/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: state.chatAbortController.signal,
@@ -307,28 +317,77 @@ async function sendQuestion(question) {
         top_k: Number(els.topKSelect.value),
       }),
     });
-    const data = await res.json();
-    pendingNode.remove();
 
     if (!res.ok) {
-      appendMessage(
-        "assistant",
-        `<span style="color:#fda4af;">${escapeHtml(data.error || "Request failed.")}</span>`
-      );
+      const data = await res.json().catch(() => ({}));
+      bubble.innerHTML = `<span style="color:#fda4af;">${escapeHtml(data.error || "Request failed.")}</span>`;
       return;
     }
 
-    appendMessage("assistant", formatMarkdownLight(data.answer), {
-      sources: data.sources,
-      provider: data.provider,
-      model: data.model,
-      latency_ms: data.latency_ms,
-    });
-    renderChunks(data.chunks || []);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop(); // keep incomplete last line
+
+      for (const line of lines) {
+        if (!line.startsWith("data: ")) continue;
+        let frame;
+        try { frame = JSON.parse(line.slice(6)); } catch { continue; }
+
+        if (frame.type === "delta") {
+          if (firstToken) {
+            bubble.innerHTML = "";
+            firstToken = false;
+          }
+          rawText += frame.delta;
+          bubble.innerHTML = formatMarkdownLight(rawText);
+          els.chatStream.scrollTop = els.chatStream.scrollHeight;
+
+        } else if (frame.type === "done") {
+          // Render final formatted text and attach footer
+          bubble.innerHTML = formatMarkdownLight(rawText);
+
+          const footer = document.createElement("div");
+          footer.className = "msg-footer";
+          if (frame.sources && frame.sources.length > 0) {
+            for (const src of frame.sources) {
+              const pill = document.createElement("button");
+              pill.type = "button";
+              pill.className = "source-pill";
+              pill.textContent = src;
+              pill.title = `Open ${src}`;
+              pill.addEventListener("click", () => openDocModal(src));
+              footer.appendChild(pill);
+            }
+          }
+          const info = document.createElement("span");
+          info.className = "mono";
+          info.textContent = `${frame.provider}/${frame.model} · ${frame.latency_ms}ms`;
+          footer.appendChild(info);
+          wrapper.appendChild(footer);
+
+          renderChunks(frame.chunks || []);
+          els.chatStream.scrollTop = els.chatStream.scrollHeight;
+
+        } else if (frame.type === "error") {
+          bubble.innerHTML = `<span style="color:#fda4af;">${escapeHtml(frame.error || "An error occurred.")}</span>`;
+        }
+      }
+    }
+
   } catch (err) {
-    pendingNode.remove();
-    if (err.name !== "AbortError") {
-      appendMessage("assistant", `<span style="color:#fda4af;">Network error reaching server.</span>`);
+    if (err.name === "AbortError") {
+      if (rawText) bubble.innerHTML = formatMarkdownLight(rawText) + `<span class="mono" style="opacity:.5"> [stopped]</span>`;
+      else bubble.innerHTML = `<span style="opacity:.5">Stopped.</span>`;
+    } else {
+      bubble.innerHTML = `<span style="color:#fda4af;">Network error reaching server.</span>`;
     }
   } finally {
     state.chatAbortController = null;

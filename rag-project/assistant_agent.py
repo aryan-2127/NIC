@@ -8,10 +8,10 @@ import sys
 from pathlib import Path
 
 from agentscope.agent import Agent, ReActConfig
-from agentscope.credential import GeminiCredential, OllamaCredential
-from agentscope.formatter import GeminiChatFormatter, OllamaChatFormatter
+from agentscope.credential import OllamaCredential
+from agentscope.formatter import OllamaChatFormatter
 from agentscope.message import TextBlock, UserMsg
-from agentscope.model import ChatModelBase, GeminiChatModel, OllamaChatModel
+from agentscope.model import ChatModelBase, OllamaChatModel
 from agentscope.permission import PermissionContext
 from agentscope.permission._types import PermissionMode
 from agentscope.state import AgentState
@@ -29,38 +29,24 @@ DEFAULT_PROMPT = (
 
 SYSTEM_PROMPT = (
     "You are a helpful, concise local AI assistant with full access to all provided tools. "
-    "ALL tools are pre-authorized — you have permission to call read_doc, list_docs, "
-    "search_knowledge_base, calculate, and get_current_datetime at any time without asking. "
-    "NEVER say you lack permission or that you need approval to read a document. "
-    "When answering questions, rely on the provided local document context and "
-    "always cite the source filenames (for example, `local_rag_architecture.md`). "
-    "Use read_doc or search_knowledge_base to look up document contents when needed. "
-    "If the retrieved documents do not contain the answer, state that clearly instead of guessing."
+    "ALL tools are pre-authorized — call them immediately without asking for permission. "
+    "RULES (follow strictly):\n"
+    "1. For ANY question about the current time, date, or day — ALWAYS call get_current_datetime. "
+    "Never guess or use a hardcoded date from your training data.\n"
+    "2. To look up document contents, call read_doc or search_knowledge_base. "
+    "NEVER say you lack permission to read a document.\n"
+    "3. Always cite source filenames when answering from documents.\n"
+    "4. If documents do not contain the answer, say so clearly instead of guessing."
 )
 
 
-def build_chat_model(config: AssistantConfig, provider: str) -> ChatModelBase:
-    """Create the AgentScope chat model for Ollama (default) or Gemini."""
-    if provider == "gemini":
-        if not config.gemini_api_key or config.gemini_api_key == "your_gemini_api_key_here":
-            raise ValueError(
-                "GEMINI_API_KEY is not set. Configure it in .env or use LLM_PROVIDER=ollama.",
-            )
-        return GeminiChatModel(
-            credential=GeminiCredential(api_key=config.gemini_api_key),
-            model=config.gemini_model,
-            formatter=GeminiChatFormatter(),
-            stream=False,
-        )
-
-    if provider != "ollama":
-        raise ValueError(f"Unsupported LLM_PROVIDER '{provider}'. Use 'ollama' or 'gemini'.")
-
+def build_chat_model(config: AssistantConfig) -> ChatModelBase:
+    """Create the AgentScope chat model for Ollama."""
     return OllamaChatModel(
         credential=OllamaCredential(host=config.ollama_base_url),
         model=config.ollama_chat_model,
         formatter=OllamaChatFormatter(),
-        stream=False,
+        stream=True,
     )
 
 
@@ -110,8 +96,7 @@ def augment_prompt_with_rag(
 
 async def run_session(args: argparse.Namespace, config: AssistantConfig) -> None:
     """Initialize RAG and MCP sessions, run Q&A, and cleanly close resources on exit."""
-    provider = (args.provider or config.llm_provider).lower()
-    model = build_chat_model(config=config, provider=provider)
+    model = build_chat_model(config=config)
 
     rag: RAGPipeline | None = None
     extra_tools = []
@@ -156,10 +141,7 @@ async def run_session(args: argparse.Namespace, config: AssistantConfig) -> None
             react_config=ReActConfig(max_iters=6),
         )
 
-        active_model = (
-            config.gemini_model if provider == "gemini" else config.ollama_chat_model
-        )
-        print(f"Provider: {provider} | Model: {active_model}\n")
+        print(f"Model: {config.ollama_chat_model}\n")
 
         if args.interactive:
             print("Interactive mode (type 'exit' or 'quit' to stop).")
@@ -210,12 +192,6 @@ def parse_args(config: AssistantConfig) -> argparse.Namespace:
         "--interactive",
         action="store_true",
         help="Start an interactive multi-turn Q&A session.",
-    )
-    parser.add_argument(
-        "--provider",
-        choices=["ollama", "gemini"],
-        default=None,
-        help=f"Override LLM_PROVIDER (default from .env: {config.llm_provider}).",
     )
     parser.add_argument(
         "--reindex",
