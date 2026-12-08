@@ -4,3 +4,12 @@ ollama
 mcp
 chromadb
 pypdf
+# PDF rich extraction — text layers, tables, and image inventory
+pymupdf
+pymupdf4llm
+# Image extraction & OCR (Tesseract must be installed separately for OCR)
+# Install Tesseract: https://github.com/UB-Mannheim/tesseract/wiki
+Pillow
+pytesseract
+pdfplumber
+pdf2image

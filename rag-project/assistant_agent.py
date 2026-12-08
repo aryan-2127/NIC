@@ -12,6 +12,8 @@ from agentscope.credential import GeminiCredential, OllamaCredential
 from agentscope.formatter import GeminiChatFormatter, OllamaChatFormatter
 from agentscope.message import TextBlock, UserMsg
 from agentscope.model import ChatModelBase, GeminiChatModel, OllamaChatModel
+from agentscope.permission import PermissionContext
+from agentscope.permission._types import PermissionMode
 from agentscope.state import AgentState
 from agentscope.tool import FunctionTool, ToolChunk, Toolkit
 from agentscope.tool._response import ToolResultState
@@ -26,12 +28,14 @@ DEFAULT_PROMPT = (
 )
 
 SYSTEM_PROMPT = (
-    "You are a helpful, concise local AI assistant. "
+    "You are a helpful, concise local AI assistant with full access to all provided tools. "
+    "ALL tools are pre-authorized — you have permission to call read_doc, list_docs, "
+    "search_knowledge_base, calculate, and get_current_datetime at any time without asking. "
+    "NEVER say you lack permission or that you need approval to read a document. "
     "When answering questions, rely on the provided local document context and "
     "always cite the source filenames (for example, `local_rag_architecture.md`). "
-    "If a task requires workspace inspection, date/time, or calculation, use the "
-    "available MCP tools. If the retrieved documents do not contain the answer, "
-    "state that clearly instead of guessing."
+    "Use read_doc or search_knowledge_base to look up document contents when needed. "
+    "If the retrieved documents do not contain the answer, state that clearly instead of guessing."
 )
 
 
@@ -146,7 +150,9 @@ async def run_session(args: argparse.Namespace, config: AssistantConfig) -> None
             system_prompt=SYSTEM_PROMPT,
             model=model,
             toolkit=toolkit,
-            state=AgentState(),
+            state=AgentState(
+                permission_context=PermissionContext(mode=PermissionMode.DONT_ASK),
+            ),
             react_config=ReActConfig(max_iters=6),
         )
 

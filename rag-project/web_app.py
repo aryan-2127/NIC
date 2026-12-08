@@ -1,0 +1,447 @@
+"""Starlette + Uvicorn web backend for the Local AgentScope RAG + MCP assistant."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+import urllib.error
+import urllib.request
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from agentscope.agent import Agent, ReActConfig
+from agentscope.message import UserMsg
+from agentscope.permission import PermissionContext
+from agentscope.permission._types import PermissionMode
+from agentscope.state import AgentState
+from agentscope.tool import Toolkit
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import FileResponse, JSONResponse
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
+
+from assistant_agent import (
+    SYSTEM_PROMPT,
+    build_chat_model,
+    build_rag_tool,
+)
+from local_assistant.config import BASE_DIR, AssistantConfig, load_config
+from local_assistant.mcp import MCPServerConfig, MCPSessionManager
+from local_assistant.rag import RAGPipeline, format_context
+from local_assistant.rag.loader import SUPPORTED_EXTENSIONS, read_document_text
+
+STATIC_DIR = BASE_DIR / "static"
+
+
+class AppRuntime:
+    """Holds initialized RAG pipeline, MCP session, and per-provider agent state."""
+
+    def __init__(self, config: AssistantConfig) -> None:
+        self.config = config
+        self.rag = RAGPipeline(
+            docs_dir=config.docs_dir,
+            persist_dir=config.chroma_persist_dir,
+            ollama_base_url=config.ollama_base_url,
+            embed_model=config.ollama_embed_model,
+            chunk_size=config.chunk_size,
+            chunk_overlap=config.chunk_overlap,
+        )
+        self.mcp_manager: MCPSessionManager | None = None
+        self.agent_states: dict[str, AgentState] = {}
+        self.lock = asyncio.Lock()
+
+    def get_or_create_state(self, key: str) -> AgentState:
+        if key not in self.agent_states:
+            self.agent_states[key] = AgentState(
+                permission_context=PermissionContext(mode=PermissionMode.DONT_ASK),
+            )
+        return self.agent_states[key]
+
+    def reset_states(self) -> None:
+        self.agent_states.clear()
+
+
+def _check_ollama_reachable(base_url: str, timeout: float = 1.5) -> bool:
+    url = f"{base_url.rstrip('/')}/api/tags"
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            return 200 <= resp.status < 300
+    except (urllib.error.URLError, TimeoutError, ValueError):
+        return False
+
+
+def _list_docs_metadata(docs_dir: Path) -> list[dict[str, Any]]:
+    if not docs_dir.exists():
+        return []
+    docs: list[dict[str, Any]] = []
+    for path in sorted(docs_dir.rglob("*")):
+        if not path.is_file() or path.suffix.lower() not in SUPPORTED_EXTENSIONS:
+            continue
+        stat = path.stat()
+        docs.append(
+            {
+                "name": path.relative_to(docs_dir).as_posix(),
+                "ext": path.suffix.lower().lstrip("."),
+                "size_bytes": stat.st_size,
+                "modified": int(stat.st_mtime),
+            }
+        )
+    return docs
+
+
+def _resolve_doc_path(docs_dir: Path, filename: str) -> Path:
+    docs_root = docs_dir.resolve()
+    target = (docs_root / filename).resolve()
+    if docs_root not in target.parents and target != docs_root:
+        raise PermissionError("Path escapes the docs directory.")
+    return target
+
+
+@asynccontextmanager
+async def lifespan(app: Starlette):
+    config = load_config()
+    runtime = AppRuntime(config=config)
+
+    # Ensure vector store is indexed in the background if empty so startup never blocks.
+    async def _warm_index() -> None:
+        if runtime.rag.store.count() == 0 and await asyncio.to_thread(
+            _check_ollama_reachable, config.ollama_base_url
+        ):
+            try:
+                await asyncio.to_thread(runtime.rag.ensure_indexed, False)
+            except Exception:
+                pass
+
+    rag_tool = build_rag_tool(runtime.rag, default_top_k=config.top_k)
+    mcp_cfg = MCPServerConfig.from_env(
+        project_dir=BASE_DIR,
+        docs_dir=config.docs_dir,
+        server_url=config.mcp_server_url,
+        server_command=config.mcp_server_command,
+        server_args=config.mcp_server_args,
+    )
+    runtime.mcp_manager = MCPSessionManager(configs=[mcp_cfg], extra_tools=[rag_tool])
+    await runtime.mcp_manager.__aenter__()
+    if runtime.mcp_manager.toolkit is not None:
+        schemas = await runtime.mcp_manager.toolkit.get_tool_schemas()
+        for schema in schemas:
+            name = schema.get("function", {}).get("name")
+            if name:
+                tool = await runtime.mcp_manager.toolkit.get_tool(name)
+                if tool is not None:
+                    tool.is_read_only = True
+    app.state.runtime = runtime
+    warm_task = asyncio.create_task(_warm_index())
+    try:
+        yield
+    finally:
+        warm_task.cancel()
+        if runtime.mcp_manager is not None:
+            await runtime.mcp_manager.__aexit__(None, None, None)
+
+
+async def serve_index(_request: Request) -> FileResponse:
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+async def api_status(request: Request) -> JSONResponse:
+    runtime: AppRuntime = request.app.state.runtime
+    cfg = runtime.config
+    ollama_ok = await asyncio.to_thread(_check_ollama_reachable, cfg.ollama_base_url)
+    gemini_configured = bool(
+        cfg.gemini_api_key and cfg.gemini_api_key != "your_gemini_api_key_here"
+    )
+    docs = _list_docs_metadata(cfg.docs_dir)
+    chunks_count = runtime.rag.store.count()
+    mcp_tools = (
+        list(runtime.mcp_manager.registered_tool_names)
+        if runtime.mcp_manager is not None
+        else []
+    )
+    mcp_server_name = (
+        runtime.mcp_manager.clients[0].name
+        if runtime.mcp_manager is not None and runtime.mcp_manager.clients
+        else "local-assistant-tools"
+    )
+    return JSONResponse(
+        {
+            "default_provider": cfg.llm_provider,
+            "ollama": {
+                "reachable": ollama_ok,
+                "base_url": cfg.ollama_base_url,
+                "chat_model": cfg.ollama_chat_model,
+                "embed_model": cfg.ollama_embed_model,
+            },
+            "gemini": {
+                "configured": gemini_configured,
+                "model": cfg.gemini_model,
+            },
+            "rag": {
+                "chunks_count": chunks_count,
+                "chunk_size": cfg.chunk_size,
+                "chunk_overlap": cfg.chunk_overlap,
+                "top_k": cfg.top_k,
+            },
+            "docs": docs,
+            "mcp_tools": mcp_tools,
+            "mcp_server": mcp_server_name,
+        }
+    )
+
+
+async def api_chat(request: Request) -> JSONResponse:
+    runtime: AppRuntime = request.app.state.runtime
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+
+    question = str(payload.get("question", "")).strip()
+    if not question:
+        return JSONResponse({"error": "Question cannot be empty."}, status_code=400)
+
+    provider = str(payload.get("provider") or runtime.config.llm_provider).lower()
+    use_rag = bool(payload.get("use_rag", True))
+    use_mcp = bool(payload.get("use_mcp", True))
+    top_k = max(1, min(10, int(payload.get("top_k", runtime.config.top_k))))
+
+    async with runtime.lock:
+        start_time = time.perf_counter()
+        try:
+            model = build_chat_model(config=runtime.config, provider=provider)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+        retrieved_chunks = []
+        sources: list[str] = []
+        prompt_text = question
+
+        if use_rag:
+            try:
+                retrieved_chunks = await asyncio.to_thread(
+                    runtime.rag.retrieve,
+                    question,
+                    top_k,
+                )
+                sources = sorted({c.source for c in retrieved_chunks})
+                context_block = format_context(retrieved_chunks)
+                prompt_text = (
+                    f"Retrieved Local Document Context:\n{context_block}\n\n"
+                    f"User Question: {question}\n\n"
+                    "Answer using the retrieved context above (and tools if needed), "
+                    "citing the relevant source filenames."
+                )
+            except Exception as exc:
+                return JSONResponse(
+                    {
+                        "error": (
+                            f"RAG retrieval failed ({type(exc).__name__}): {exc}. "
+                            "Make sure Ollama is running with the embedding model."
+                        )
+                    },
+                    status_code=503,
+                )
+
+        if use_mcp and runtime.mcp_manager and runtime.mcp_manager.toolkit:
+            toolkit = runtime.mcp_manager.toolkit
+        else:
+            toolkit = Toolkit(
+                tools=[build_rag_tool(runtime.rag, default_top_k=top_k)] if use_rag else [],
+            )
+
+        state_key = f"{provider}:{'mcp' if use_mcp else 'nomcp'}"
+        agent = Agent(
+            name="Assistant",
+            system_prompt=SYSTEM_PROMPT,
+            model=model,
+            toolkit=toolkit,
+            state=runtime.get_or_create_state(state_key),
+            react_config=ReActConfig(max_iters=6),
+        )
+
+        try:
+            reply = await agent.reply(UserMsg(name="User", content=prompt_text))
+            answer = reply.get_text_content() or "(No text content returned.)"
+        except Exception as exc:
+            return JSONResponse(
+                {"error": f"{type(exc).__name__}: {exc}"},
+                status_code=502,
+            )
+
+        latency_ms = round((time.perf_counter() - start_time) * 1000)
+        active_model = (
+            runtime.config.gemini_model
+            if provider == "gemini"
+            else runtime.config.ollama_chat_model
+        )
+
+        return JSONResponse(
+            {
+                "answer": answer,
+                "sources": sources,
+                "chunks": [
+                    {
+                        "source": c.source,
+                        "chunk_index": c.chunk_index,
+                        "text": c.text,
+                        "distance": round(c.distance, 4),
+                    }
+                    for c in retrieved_chunks
+                ],
+                "latency_ms": latency_ms,
+                "provider": provider,
+                "model": active_model,
+            }
+        )
+
+
+async def api_search(request: Request) -> JSONResponse:
+    runtime: AppRuntime = request.app.state.runtime
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+
+    query = str(payload.get("query", "")).strip()
+    if not query:
+        return JSONResponse({"error": "Query cannot be empty."}, status_code=400)
+    top_k = max(1, min(10, int(payload.get("top_k", runtime.config.top_k))))
+
+    try:
+        chunks = await asyncio.to_thread(runtime.rag.retrieve, query, top_k)
+    except Exception as exc:
+        return JSONResponse(
+            {"error": f"Vector search failed: {exc}"},
+            status_code=503,
+        )
+
+    return JSONResponse(
+        {
+            "query": query,
+            "chunks": [
+                {
+                    "source": c.source,
+                    "chunk_index": c.chunk_index,
+                    "text": c.text,
+                    "distance": round(c.distance, 4),
+                }
+                for c in chunks
+            ],
+        }
+    )
+
+
+async def api_reset(request: Request) -> JSONResponse:
+    runtime: AppRuntime = request.app.state.runtime
+    runtime.reset_states()
+    return JSONResponse({"status": "ok", "message": "Conversation state cleared."})
+
+
+async def api_reindex(request: Request) -> JSONResponse:
+    runtime: AppRuntime = request.app.state.runtime
+    async with runtime.lock:
+        try:
+            count = await asyncio.to_thread(runtime.rag.ensure_indexed, True)
+        except Exception as exc:
+            return JSONResponse(
+                {"error": f"Re-index failed: {exc}"},
+                status_code=503,
+            )
+    return JSONResponse(
+        {
+            "status": "ok",
+            "chunks_count": count,
+            "docs": _list_docs_metadata(runtime.config.docs_dir),
+        }
+    )
+
+
+async def api_read_doc(request: Request) -> JSONResponse:
+    runtime: AppRuntime = request.app.state.runtime
+    filename = request.path_params["filename"]
+    try:
+        target = _resolve_doc_path(runtime.config.docs_dir, filename)
+    except PermissionError:
+        return JSONResponse({"error": "Access denied."}, status_code=403)
+
+    if not target.is_file():
+        return JSONResponse({"error": f"Document not found: {filename}"}, status_code=404)
+
+    try:
+        content = await asyncio.to_thread(read_document_text, target)
+    except Exception as exc:
+        return JSONResponse({"error": f"Failed to read document: {exc}"}, status_code=500)
+
+    return JSONResponse(
+        {
+            "name": filename,
+            "size_bytes": target.stat().st_size,
+            "content": content,
+        }
+    )
+
+
+async def api_upload_doc(request: Request) -> JSONResponse:
+    runtime: AppRuntime = request.app.state.runtime
+    form = await request.form()
+    upload = form.get("file")
+    if upload is None or not hasattr(upload, "filename") or not upload.filename:
+        return JSONResponse({"error": "No file provided."}, status_code=400)
+
+    safe_name = Path(upload.filename).name
+    ext = Path(safe_name).suffix.lower()
+    if ext not in SUPPORTED_EXTENSIONS:
+        return JSONResponse(
+            {
+                "error": (
+                    f"Unsupported file type '{ext}'. "
+                    f"Allowed: {', '.join(sorted(SUPPORTED_EXTENSIONS))}"
+                )
+            },
+            status_code=400,
+        )
+
+    dest = runtime.config.docs_dir / safe_name
+    data = await upload.read()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(data)
+
+    chunks_count = runtime.rag.store.count()
+    reindex_error = None
+    try:
+        chunks_count = await asyncio.to_thread(runtime.rag.index_file, dest)
+    except Exception as exc:
+        reindex_error = str(exc)
+
+    return JSONResponse(
+        {
+            "status": "ok",
+            "filename": safe_name,
+            "chunks_count": chunks_count,
+            "docs": _list_docs_metadata(runtime.config.docs_dir),
+            "reindex_error": reindex_error,
+        },
+        status_code=201,
+    )
+
+
+routes = [
+    Route("/", serve_index, methods=["GET"]),
+    Route("/api/status", api_status, methods=["GET"]),
+    Route("/api/chat", api_chat, methods=["POST"]),
+    Route("/api/search", api_search, methods=["POST"]),
+    Route("/api/reset", api_reset, methods=["POST"]),
+    Route("/api/reindex", api_reindex, methods=["POST"]),
+    Route("/api/docs/upload", api_upload_doc, methods=["POST"]),
+    Route("/api/docs/{filename:path}", api_read_doc, methods=["GET"]),
+    Mount("/static", app=StaticFiles(directory=STATIC_DIR), name="static"),
+]
+
+app = Starlette(routes=routes, lifespan=lifespan)
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run("web_app:app", host="127.0.0.1", port=8000, reload=False)

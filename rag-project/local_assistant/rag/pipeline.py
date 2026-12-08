@@ -50,7 +50,7 @@ def load_documents(
 
     allowed = {ext.lower() for ext in extensions}
     documents: list[Document] = []
-    for path in sorted(docs_dir.rglob("*")):
+    for path in sorted(docs_dir.rglob("*"), key=lambda p: p.stat().st_size if p.is_file() else 0):
         if not path.is_file() or path.suffix.lower() not in allowed:
             continue
         content = read_document_text(path)
@@ -139,12 +139,16 @@ class OllamaEmbedder:
         self.model = model
         self._client = ollama.Client(host=base_url)
 
-    def embed_texts(self, texts: list[str]) -> list[list[float]]:
-        """Generate dense vector embeddings for a batch of texts."""
+    def embed_texts(self, texts: list[str], batch_size: int = 16) -> list[list[float]]:
+        """Generate dense vector embeddings for texts in safe batches."""
         if not texts:
             return []
-        response = self._client.embed(model=self.model, input=texts)
-        return [list(vector) for vector in response.embeddings]
+        vectors: list[list[float]] = []
+        for start in range(0, len(texts), batch_size):
+            batch = texts[start : start + batch_size]
+            response = self._client.embed(model=self.model, input=batch)
+            vectors.extend(list(vector) for vector in response.embeddings)
+        return vectors
 
 
 class LocalVectorStore:
@@ -256,8 +260,8 @@ class RAGPipeline:
             collection_name=collection_name,
         )
 
-    def index_documents(self, reset: bool = False) -> int:
-        """Load, chunk, embed, and store documents; returns indexed chunk count."""
+    def index_documents(self, reset: bool = False, batch_size: int = 32) -> int:
+        """Load, chunk, embed, and store documents incrementally; returns indexed chunk count."""
         documents = load_documents(self.docs_dir)
         chunks = chunk_documents(
             documents,
@@ -269,9 +273,33 @@ class RAGPipeline:
         if not chunks:
             return 0
 
-        embeddings = self.embedder.embed_texts([chunk.text for chunk in chunks])
-        self.store.upsert_chunks(chunks, embeddings)
-        return len(chunks)
+        existing_ids: set[str] = set()
+        if not reset and self.store.count() > 0:
+            existing_ids = set(self.store._collection.get(include=[])["ids"])
+
+        pending = [ch for ch in chunks if ch.chunk_id not in existing_ids]
+        for start in range(0, len(pending), batch_size):
+            batch = pending[start : start + batch_size]
+            embeddings = self.embedder.embed_texts([ch.text for ch in batch], batch_size=batch_size)
+            self.store.upsert_chunks(batch, embeddings)
+        return self.store.count()
+
+    def index_file(self, path: Path, batch_size: int = 32) -> int:
+        """Index or update a single document file without re-embedding other files."""
+        content = read_document_text(path)
+        if not content:
+            return self.store.count()
+        source = path.resolve().relative_to(self.docs_dir.resolve()).as_posix()
+        chunks = chunk_documents(
+            [Document(source=source, content=content)],
+            chunk_size=self.chunk_size,
+            chunk_overlap=self.chunk_overlap,
+        )
+        for start in range(0, len(chunks), batch_size):
+            batch = chunks[start : start + batch_size]
+            embeddings = self.embedder.embed_texts([ch.text for ch in batch], batch_size=batch_size)
+            self.store.upsert_chunks(batch, embeddings)
+        return self.store.count()
 
     def ensure_indexed(self, reindex: bool = False) -> int:
         """Index documents if the vector store is empty or ``reindex`` is True."""
