@@ -39,7 +39,6 @@ The system also exposes a set of **MCP tools** (a standard protocol for AI tool 
 - Runs 100% locally using Ollama — no cloud API required
 - All documents and vector embeddings stay on your machine
 - Token-by-token streaming via Server-Sent Events (SSE)
-- Optional Google Gemini fallback for the chat model
 - Full-featured browser UI with a live vector evidence inspector
 
 ---
@@ -261,9 +260,8 @@ All settings are read from `.env` at startup. None are required to change for a 
 
 | Variable | Default | Description |
 |---|---|---|
-| `LLM_PROVIDER` | `ollama` | Which LLM to use: `ollama` or `gemini` |
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | URL where Ollama is running |
-| `OLLAMA_CHAT_MODEL` | `llama3.2` | Ollama model used for chat/reasoning |
+| `OLLAMA_CHAT_MODEL` | `qwen2.5:3b` | Ollama model used for chat/reasoning |
 | `OLLAMA_EMBED_MODEL` | `nomic-embed-text` | Ollama model used to generate embeddings |
 | `DOCS_DIR` | `docs` | Directory scanned for documents |
 | `CHROMA_PERSIST_DIR` | `.chroma_db` | Where ChromaDB stores its vector index on disk |
@@ -273,8 +271,6 @@ All settings are read from `.env` at startup. None are required to change for a 
 | `MCP_SERVER_URL` | _(empty)_ | Use an external HTTP MCP server instead of the bundled one |
 | `MCP_SERVER_COMMAND` | _(empty)_ | Use an external stdio MCP server instead of the bundled one |
 | `MCP_SERVER_ARGS` | _(empty)_ | Arguments for `MCP_SERVER_COMMAND` |
-| `GEMINI_API_KEY` | _(empty)_ | Required only when `LLM_PROVIDER=gemini` |
-| `GEMINI_MODEL` | `gemini-2.5-flash-lite` | Gemini model name |
 
 ---
 
@@ -320,9 +316,6 @@ python assistant_agent.py --no-rag --prompt "What is ChromaDB?"
 
 # Disable MCP tools
 python assistant_agent.py --no-mcp --prompt "List the docs"
-
-# Use Gemini instead of Ollama (requires GEMINI_API_KEY in .env)
-python assistant_agent.py --provider gemini --prompt "Summarize the architecture"
 ```
 
 ---
@@ -564,7 +557,7 @@ Toggle OFF → minimal toolkit: get_current_datetime + search_knowledge_base (if
 
 ## 13. Streaming Responses
 
-Responses are delivered token-by-token using **Server-Sent Events (SSE)** over a persistent HTTP connection — the same technique used by ChatGPT and Gemini.
+Responses are delivered token-by-token using **Server-Sent Events (SSE)** over a persistent HTTP connection — the same technique used by ChatGPT.
 
 ### How It Works
 
@@ -607,13 +600,12 @@ The CLI (`assistant_agent.py`) runs the same underlying pipeline as the web app,
 ### All CLI Options
 
 ```
-usage: assistant_agent.py [-h] [-p PROMPT] [-i] [--provider {ollama,gemini}]
-                          [--reindex] [--top-k TOP_K] [--no-rag] [--no-mcp]
+usage: assistant_agent.py [-h] [-p PROMPT] [-i] [--reindex] [--top-k TOP_K] [--no-rag] [--no-mcp]
 
 optional arguments:
   -p, --prompt TEXT           Question to ask (single-turn mode)
   -i, --interactive           Start a multi-turn interactive session
-  --provider {ollama,gemini}  Override the LLM provider from .env
+
   --reindex                   Force a full rebuild of the ChromaDB index
   --top-k N                   Number of chunks to retrieve (default: from .env)
   --no-rag                    Skip RAG retrieval entirely
@@ -723,7 +715,7 @@ Toggle OFF → minimal toolkit: get_current_datetime + search_knowledge_base (if
 
 ## 13. Streaming Responses
 
-Responses are delivered token-by-token using **Server-Sent Events (SSE)** over a persistent HTTP connection — the same technique used by ChatGPT and Gemini.
+Responses are delivered token-by-token using **Server-Sent Events (SSE)** over a persistent HTTP connection — the same technique used by ChatGPT.
 
 ### How It Works
 
@@ -766,13 +758,12 @@ The CLI (`assistant_agent.py`) runs the same underlying pipeline as the web app,
 ### All CLI Options
 
 ```
-usage: assistant_agent.py [-h] [-p PROMPT] [-i] [--provider {ollama,gemini}]
-                          [--reindex] [--top-k TOP_K] [--no-rag] [--no-mcp]
+usage: assistant_agent.py [-h] [-p PROMPT] [-i] [--reindex] [--top-k TOP_K] [--no-rag] [--no-mcp]
 
 optional arguments:
   -p, --prompt TEXT           Question to ask (single-turn mode)
   -i, --interactive           Start a multi-turn interactive session
-  --provider {ollama,gemini}  Override the LLM provider from .env
+
   --reindex                   Force a full rebuild of the ChromaDB index
   --top-k N                   Number of chunks to retrieve (default: from .env)
   --no-rag                    Skip RAG retrieval entirely
@@ -875,7 +866,7 @@ Restart the server after the latest code update. The fix hardcodes IST (UTC+5:30
 
 ### Response arrives all at once instead of streaming
 
-Both the Ollama and Gemini model builders must have stream=True (set in assistant_agent.py). Verify with:
+The Ollama model builder must have stream=True (set in assistant_agent.py). Verify with:
 
     python -c "from assistant_agent import build_chat_model; print('OK')"
 
@@ -894,7 +885,7 @@ The PDF is likely a scanned image-only PDF. Install Tesseract (see Prerequisites
 ## 18. Frequently Asked Questions
 
 **Q: Does this send my documents to any external server?**
-No. All document processing, embedding, and inference happens locally using Ollama. If you configure LLM_PROVIDER=gemini, your prompts (including retrieved context) are sent to Google's API, but your raw document files are never uploaded anywhere.
+No. All document processing, embedding, and inference happens locally using Ollama. Your documents never leave your machine.
 
 **Q: Can I use a different chat model?**
 Yes. Any model supported by Ollama works. Set OLLAMA_CHAT_MODEL=model_name in .env and run ollama pull model_name. Models with tool-calling support (llama3.2, qwen2.5, mistral-nemo) work best.
