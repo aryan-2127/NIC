@@ -1,4 +1,4 @@
-const state = {
+﻿const state = {
   provider: "ollama",
   busy: false,
   status: null,
@@ -26,7 +26,7 @@ const els = {
   useMcpToggle: document.getElementById("useMcpToggle"),
   topKSelect: document.getElementById("topKSelect"),
   toggleInspectorBtn: document.getElementById("toggleInspectorBtn"),
-  workspaceBody: document.querySelector(".workspace-body"),
+  workspaceBody: document.getElementById("workspaceBody") || document.querySelector(".workspace-body"),
   chatStream: document.getElementById("chatStream"),
   heroState: document.getElementById("heroState"),
   chatForm: document.getElementById("chatForm"),
@@ -187,6 +187,9 @@ async function fetchStatus() {
     els.embedModelVal.textContent = data.ollama?.embed_model || "—";
     els.chunkWindowVal.textContent = `${data.rag?.chunk_size || 500} / ${data.rag?.chunk_overlap || 100}`;
     els.ollamaModelTag.textContent = data.ollama?.chat_model || "llama3.2";
+
+    const mcpServerEl = document.getElementById("mcpServerVal");
+    if (mcpServerEl) mcpServerEl.textContent = data.mcp_server || "—";
 
     renderDocsList(data.docs || []);
     renderTelemetryDonut(data.docs || [], data.rag?.chunks_count ?? 0);
@@ -419,6 +422,8 @@ async function openDocModal(filename) {
 els.toggleInspectorBtn.addEventListener("click", () => {
   const closed = els.workspaceBody.classList.toggle("inspector-closed");
   els.toggleInspectorBtn.classList.toggle("active", !closed);
+  // Clear any inline resize width so CSS takes over
+  if (closed) els.workspaceBody.style.gridTemplateColumns = "";
 });
 
 els.toggleSidebarBtn.addEventListener("click", () => {
@@ -559,3 +564,46 @@ document.addEventListener("keydown", (e) => {
 });
 
 fetchStatus();
+
+// ── Resizable inspector panel ────────────────────────────
+(function setupPanelResize() {
+  const handle = document.getElementById("inspectorResizeHandle");
+  const workBody = document.getElementById("workspaceBody");
+  if (!handle || !workBody) return;
+
+  let dragging = false, startX = 0, startW = 0;
+
+  function beginDrag(clientX) {
+    const inspector = document.getElementById("inspectorPanel");
+    if (!inspector) return;
+    dragging = true;
+    startX = clientX;
+    startW = inspector.getBoundingClientRect().width;
+    handle.classList.add("dragging");
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+  }
+
+  function moveDrag(clientX) {
+    if (!dragging) return;
+    const delta = startX - clientX;
+    const newW = Math.max(240, Math.min(560, startW + delta));
+    workBody.style.gridTemplateColumns = "1fr 5px " + newW + "px";
+  }
+
+  function endDrag() {
+    if (!dragging) return;
+    dragging = false;
+    handle.classList.remove("dragging");
+    document.body.style.cursor = "";
+    document.body.style.userSelect = "";
+  }
+
+  handle.addEventListener("mousedown", function (e) { beginDrag(e.clientX); e.preventDefault(); });
+  document.addEventListener("mousemove", function (e) { moveDrag(e.clientX); });
+  document.addEventListener("mouseup", endDrag);
+
+  handle.addEventListener("touchstart", function (e) { beginDrag(e.touches[0].clientX); e.preventDefault(); }, { passive: false });
+  document.addEventListener("touchmove", function (e) { if (dragging) { moveDrag(e.touches[0].clientX); e.preventDefault(); } }, { passive: false });
+  document.addEventListener("touchend", endDrag);
+})();

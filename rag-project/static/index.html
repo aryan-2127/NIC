@@ -10,6 +10,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/workflow.css" />
 </head>
 <body>
   <!-- Ambient Background Layers -->
@@ -166,10 +167,17 @@
             </svg>
             <span>Evidence</span>
           </button>
+          <button class="inspector-toggle-btn" id="workflowBtn" title="Open Workflow Explorer" style="margin-left:4px">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6">
+              <circle cx="4" cy="10" r="2"/><circle cx="10" cy="4" r="2"/><circle cx="16" cy="10" r="2"/><circle cx="10" cy="16" r="2"/>
+              <path d="M6 10h4M10 6v4M14 10h-4M10 14v-4" stroke-linecap="round"/>
+            </svg>
+            <span>Workflow</span>
+          </button>
         </div>
       </header>
 
-      <div class="workspace-body">
+      <div class="workspace-body" id="workspaceBody">
         <!-- Chat Area -->
         <section class="chat-column">
           <div class="chat-stream" id="chatStream">
@@ -300,6 +308,7 @@
         </section>
 
         <!-- Right Evidence Inspector -->
+        <div class="panel-resize-handle" id="inspectorResizeHandle" title="Drag to resize"></div>
         <aside class="inspector" id="inspectorPanel">
           <div class="inspector-header">
             <div>
@@ -355,5 +364,15 @@
   <div class="toast-container" id="toastContainer"></div>
 
   <script src="/static/app.js"></script>
+  <script src="/static/workflow.js"></script>
+  <script>
+    document.addEventListener("DOMContentLoaded", function () {
+      if (typeof window._wfInit === "function") window._wfInit();
+      var btn = document.getElementById("workflowBtn");
+      if (btn) btn.addEventListener("click", function () {
+        if (typeof window._wfOpen === "function") window._wfOpen();
+      });
+    });
+  </script>
 </body>
 </html>

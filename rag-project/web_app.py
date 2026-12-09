@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 import urllib.error
 import urllib.request
@@ -310,9 +311,10 @@ async def api_chat_stream(request: Request) -> StreamingResponse:
     top_k      = max(1, min(10, int(payload.get("top_k", runtime.config.top_k))))
 
     async def event_generator():
-        async with runtime.lock:
-            start_time = time.perf_counter()
+        start_time = time.perf_counter()
 
+        # ── Setup phase (lock held briefly for RAG + toolkit construction) ──
+        async with runtime.lock:
             try:
                 model = build_chat_model(config=runtime.config)
             except ValueError as exc:
@@ -354,7 +356,7 @@ async def api_chat_stream(request: Request) -> StreamingResponse:
                     fallback_tools.append(build_rag_tool(runtime.rag, default_top_k=top_k))
                 toolkit = Toolkit(tools=fallback_tools)
 
-            state_key = f"{provider}:{'mcp' if use_mcp else 'nomcp'}:{'rag' if use_rag else 'norag'}:k{top_k}"
+            state_key = f"ollama:{'mcp' if use_mcp else 'nomcp'}:{'rag' if use_rag else 'norag'}:k{top_k}"
             agent = Agent(
                 name="Assistant",
                 system_prompt=SYSTEM_PROMPT,
@@ -363,37 +365,34 @@ async def api_chat_stream(request: Request) -> StreamingResponse:
                 state=runtime.get_or_create_state(state_key),
                 react_config=ReActConfig(max_iters=6),
             )
+        # ── Lock released — stream tokens freely without blocking other requests ──
 
-            streamed_text = ""
-            try:
-                async for event in agent.reply_stream(UserMsg(name="User", content=prompt_text)):
-                    if isinstance(event, TextBlockDeltaEvent):
-                        streamed_text += event.delta
-                        yield f"data: {json.dumps({'type': 'delta', 'delta': event.delta})}\n\n"
-                    elif isinstance(event, TextBlockEndEvent):
-                        # Some models emit the full block text on end rather than
-                        # individual deltas (e.g. after a tool call turn).
-                        if not streamed_text and event.text:
-                            streamed_text = event.text
-                            yield f"data: {json.dumps({'type': 'delta', 'delta': event.text})}\n\n"
-                    elif isinstance(event, ReplyEndEvent):
-                        # Last-resort: if still nothing streamed, pull text from state
-                        if not streamed_text:
-                            msg = agent.state.get_reply_message("Assistant")
-                            if msg is not None:
-                                text = msg.get_text_content() or ""
-                                if text:
-                                    streamed_text = text
-                                    yield f"data: {json.dumps({'type': 'delta', 'delta': text})}\n\n"
-            except Exception as exc:
-                yield f"data: {json.dumps({'type': 'error', 'error': f'{type(exc).__name__}: {exc}'})}\n\n"
-                return
+        streamed_text = ""
+        try:
+            async for event in agent.reply_stream(UserMsg(name="User", content=prompt_text)):
+                if isinstance(event, TextBlockDeltaEvent):
+                    streamed_text += event.delta
+                    yield f"data: {json.dumps({'type': 'delta', 'delta': event.delta})}\n\n"
+                elif isinstance(event, TextBlockEndEvent):
+                    if not streamed_text and event.text:
+                        streamed_text = event.text
+                        yield f"data: {json.dumps({'type': 'delta', 'delta': event.text})}\n\n"
+                elif isinstance(event, ReplyEndEvent):
+                    if not streamed_text:
+                        msg = agent.state.get_reply_message("Assistant")
+                        if msg is not None:
+                            text = msg.get_text_content() or ""
+                            if text:
+                                streamed_text = text
+                                yield f"data: {json.dumps({'type': 'delta', 'delta': text})}\n\n"
+        except Exception as exc:
+            yield f"data: {json.dumps({'type': 'error', 'error': f'{type(exc).__name__}: {exc}'})}\n\n"
+            return
 
-            latency_ms = round((time.perf_counter() - start_time) * 1000)
-            active_model = runtime.config.ollama_chat_model
+        latency_ms = round((time.perf_counter() - start_time) * 1000)
+        active_model = runtime.config.ollama_chat_model
 
-            # Final frame carries metadata — sources, chunks, latency
-            yield f"data: {json.dumps({'type': 'done', 'sources': sources, 'chunks': [{'source': c.source, 'chunk_index': c.chunk_index, 'text': c.text, 'distance': round(c.distance, 4)} for c in retrieved_chunks], 'latency_ms': latency_ms, 'provider': 'ollama', 'model': active_model})}\n\n"
+        yield f"data: {json.dumps({'type': 'done', 'sources': sources, 'chunks': [{'source': c.source, 'chunk_index': c.chunk_index, 'text': c.text, 'distance': round(c.distance, 4)} for c in retrieved_chunks], 'latency_ms': latency_ms, 'provider': 'ollama', 'model': active_model})}\n\n"
 
     return StreamingResponse(
         event_generator(),
@@ -535,6 +534,259 @@ async def api_upload_doc(request: Request) -> JSONResponse:
     )
 
 
+# ── Workflow Explorer endpoints ────────────────────────────────────────────────
+
+async def api_workflow_config(request: Request) -> JSONResponse:
+    """Return pipeline configuration for the Workflow Explorer."""
+    runtime: AppRuntime = request.app.state.runtime
+    cfg = runtime.config
+    mcp_tools = (
+        list(runtime.mcp_manager.registered_tool_names)
+        if runtime.mcp_manager is not None else []
+    )
+    return JSONResponse({
+        "chunk_size":   cfg.chunk_size,
+        "overlap":      cfg.chunk_overlap,
+        "top_k":        cfg.top_k,
+        "chat_model":   cfg.ollama_chat_model,
+        "embed_model":  cfg.ollama_embed_model,
+        "docs_dir":     str(cfg.docs_dir),
+        "persist_dir":  str(cfg.chroma_persist_dir),
+        "tools":        mcp_tools,
+        "chunks_count": runtime.rag.store.count(),
+        "docs_count":   len(_list_docs_metadata(cfg.docs_dir)),
+    })
+
+
+async def api_workflow_chunks(request: Request) -> JSONResponse:
+    """Return chunks for a given file (or all files up to limit)."""
+    runtime: AppRuntime = request.app.state.runtime
+    file_filter = request.query_params.get("file", "")
+    limit = min(500, int(request.query_params.get("limit", "100")))
+
+    try:
+        raw = runtime.rag.store._collection.get(
+            include=["documents", "metadatas"],
+            limit=limit,
+            where={"source": file_filter} if file_filter else None,
+        )
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=500)
+
+    ids   = raw.get("ids", [])
+    docs  = raw.get("documents", [])
+    metas = raw.get("metadatas", [])
+
+    chunks = []
+    for i, (cid, text, meta) in enumerate(zip(ids, docs, metas)):
+        chunks.append({
+            "id":          cid,
+            "text":        text,
+            "source":      meta.get("source", ""),
+            "chunk_index": meta.get("chunk_index", i),
+        })
+
+    return JSONResponse({"chunks": chunks, "total": len(chunks)})
+
+
+async def api_workflow_embeddings(request: Request) -> JSONResponse:
+    """Return sampled embedding vectors for the matrix / scatter views."""
+    runtime: AppRuntime = request.app.state.runtime
+    limit = min(500, int(request.query_params.get("limit", "200")))
+
+    try:
+        raw = runtime.rag.store._collection.get(
+            include=["embeddings", "metadatas"],
+            limit=limit,
+        )
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=500)
+
+    ids   = raw.get("ids", [])
+    vecs  = raw.get("embeddings") or []
+    metas = raw.get("metadatas", [])
+
+    total = runtime.rag.store.count()
+    dims  = len(vecs[0]) if vecs else 0
+
+    return JSONResponse({
+        "vectors":  [list(v) for v in vecs],
+        "ids":      ids,
+        "metadata": [{"source": m.get("source",""), "chunk_index": m.get("chunk_index",0)} for m in metas],
+        "shape":    [total, dims],
+    })
+
+
+async def api_workflow_projection(request: Request) -> JSONResponse:
+    """Return 2-D PCA projection of sampled embeddings."""
+    runtime: AppRuntime = request.app.state.runtime
+    limit = min(500, int(request.query_params.get("limit", "300")))
+
+    try:
+        raw = runtime.rag.store._collection.get(
+            include=["embeddings", "metadatas"],
+            limit=limit,
+        )
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=500)
+
+    vecs  = raw.get("embeddings") or []
+    metas = raw.get("metadatas", [])
+    if not vecs:
+        return JSONResponse({"points": []})
+
+    # Minimal in-process PCA (no numpy required — pure Python)
+    # Centre
+    n, d = len(vecs), len(vecs[0])
+    mean = [sum(vecs[r][c] for r in range(n)) / n for c in range(d)]
+    centred = [[vecs[r][c] - mean[c] for c in range(d)] for r in range(n)]
+
+    # Power iteration for top-2 principal components
+    import random
+    random.seed(42)
+
+    def _power_iter(mat, k=2, iters=20):
+        n2, d2 = len(mat), len(mat[0])
+        # Random init
+        vv = [[random.gauss(0,1) for _ in range(d2)] for _ in range(k)]
+        for _ in range(iters):
+            # Project: W = mat @ vv^T  (n×k)
+            W = [[sum(mat[r][c]*vv[j][c] for c in range(d2)) for j in range(k)] for r in range(n2)]
+            # Update: vv = mat^T @ W  (k×d2)
+            new_vv = [[sum(mat[r][c]*W[r][j] for r in range(n2)) for c in range(d2)] for j in range(k)]
+            # Orthonormalise (Gram-Schmidt)
+            out = []
+            for j in range(k):
+                vec = new_vv[j]
+                for prev in out:
+                    dot = sum(vec[c]*prev[c] for c in range(d2))
+                    vec = [vec[c] - dot*prev[c] for c in range(d2)]
+                norm = math.sqrt(sum(x*x for x in vec)) or 1e-9
+                out.append([x/norm for x in vec])
+            vv = out
+        return vv
+
+    try:
+        comps = _power_iter(centred, k=2, iters=15)
+        points = []
+        for r, (row, meta) in enumerate(zip(centred, metas)):
+            x = sum(row[c]*comps[0][c] for c in range(d))
+            y = sum(row[c]*comps[1][c] for c in range(d))
+            points.append({"x": round(x, 5), "y": round(y, 5), "source": meta.get("source","?"), "chunk_index": meta.get("chunk_index", r)})
+    except Exception:
+        points = []
+
+    return JSONResponse({"points": points})
+
+
+async def api_workflow_query_trace(request: Request) -> JSONResponse:
+    """Embed a question, retrieve top-K, and return the assembled prompt."""
+    runtime: AppRuntime = request.app.state.runtime
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON"}, status_code=400)
+
+    question = str(payload.get("question", "")).strip()
+    top_k    = max(1, min(10, int(payload.get("top_k", runtime.config.top_k))))
+    if not question:
+        return JSONResponse({"error": "question required"}, status_code=400)
+
+    try:
+        chunks = await asyncio.to_thread(runtime.rag.retrieve, question, top_k)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=503)
+
+    context_block = format_context(chunks)
+    prompt = (
+        f"Retrieved Local Document Context:\n{context_block}\n\n"
+        f"User Question: {question}\n\n"
+        "Answer using the retrieved context above, citing the relevant source filenames."
+    )
+
+    return JSONResponse({
+        "question": question,
+        "top_k":    top_k,
+        "prompt":   prompt,
+        "chunks":   [{"source": c.source, "chunk_index": c.chunk_index, "text": c.text[:200], "distance": round(c.distance, 4)} for c in chunks],
+    })
+
+
+async def api_workflow_tool(request: Request) -> JSONResponse:
+    """Run one whitelisted MCP tool and return the result."""
+    runtime: AppRuntime = request.app.state.runtime
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON"}, status_code=400)
+
+    tool_name = str(payload.get("tool", ""))
+    args      = payload.get("args", {})
+
+    ALLOWED = {"list_docs", "calculate", "get_current_datetime", "read_doc", "search_knowledge_base"}
+    if tool_name not in ALLOWED:
+        return JSONResponse({"error": f"Tool '{tool_name}' not allowed via this endpoint."}, status_code=403)
+
+    try:
+        from local_assistant.mcp.server import (
+            list_docs, calculate, get_current_datetime, read_doc,
+        )
+        if tool_name == "list_docs":
+            result = list_docs()
+        elif tool_name == "get_current_datetime":
+            result = get_current_datetime()
+        elif tool_name == "calculate":
+            expr = str(args.get("expression", "0"))
+            result = calculate(expr)
+        elif tool_name == "read_doc":
+            filename = str(args.get("filename", ""))
+            if not filename:
+                return JSONResponse({"error": "filename required"}, status_code=400)
+            result = read_doc(filename)
+        elif tool_name == "search_knowledge_base":
+            query = str(args.get("query", "")).strip()
+            top_k = max(1, min(10, int(args.get("top_k", 3))))
+            if not query:
+                return JSONResponse({"error": "query required"}, status_code=400)
+            chunks = await asyncio.to_thread(runtime.rag.retrieve, query, top_k)
+            result = [{"source": c.source, "chunk_index": c.chunk_index, "text": c.text, "distance": round(c.distance, 4)} for c in chunks]
+        else:
+            result = None
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=500)
+
+    return JSONResponse({"tool": tool_name, "result": result})
+
+
+async def api_workflow_record(request: Request) -> JSONResponse:
+    """Return a real ChromaDB record for a given source file."""
+    runtime: AppRuntime = request.app.state.runtime
+    source = request.query_params.get("source", "")
+    try:
+        raw = runtime.rag.store._collection.get(
+            include=["documents", "embeddings", "metadatas"],
+            limit=1,
+            where={"source": source} if source else None,
+        )
+        ids   = raw.get("ids", [])
+        docs  = raw.get("documents", [])
+        metas = raw.get("metadatas", [])
+        vecs  = raw.get("embeddings") or []
+        if not ids:
+            return JSONResponse({"error": "No records found"}, status_code=404)
+        vec_preview = list(vecs[0][:8]) + ["…"] if vecs and len(vecs[0]) > 8 else list(vecs[0]) if vecs else []
+        return JSONResponse({
+            "id":          ids[0],
+            "document":    docs[0][:300] if docs else "",
+            "embedding":   [round(float(v), 4) for v in (vecs[0][:8] if vecs else [])],
+            "dims":        len(vecs[0]) if vecs else 0,
+            "source":      metas[0].get("source", "") if metas else "",
+            "chunk_index": metas[0].get("chunk_index", 0) if metas else 0,
+        })
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=500)
+
+
 routes = [
     Route("/", serve_index, methods=["GET"]),
     Route("/api/status", api_status, methods=["GET"]),
@@ -545,6 +797,13 @@ routes = [
     Route("/api/reindex", api_reindex, methods=["POST"]),
     Route("/api/docs/upload", api_upload_doc, methods=["POST"]),
     Route("/api/docs/{filename:path}", api_read_doc, methods=["GET"]),
+    Route("/api/workflow/config", api_workflow_config, methods=["GET"]),
+    Route("/api/workflow/chunks", api_workflow_chunks, methods=["GET"]),
+    Route("/api/workflow/embeddings", api_workflow_embeddings, methods=["GET"]),
+    Route("/api/workflow/projection", api_workflow_projection, methods=["GET"]),
+    Route("/api/workflow/query-trace", api_workflow_query_trace, methods=["POST"]),
+    Route("/api/workflow/tool", api_workflow_tool, methods=["POST"]),
+    Route("/api/workflow/record", api_workflow_record, methods=["GET"]),
     Mount("/static", app=StaticFiles(directory=STATIC_DIR), name="static"),
 ]
 

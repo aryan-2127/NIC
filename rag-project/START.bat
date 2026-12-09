@@ -9,7 +9,7 @@ echo ============================================================
 echo.
 
 :: ----------------------------------------------------------------
-:: STEP 1 — Check Tesseract PATH (not in PATH but installed)
+:: STEP 1 — Check Tesseract PATH
 :: ----------------------------------------------------------------
 echo [1/5] Configuring Tesseract OCR...
 set "TESSERACT_PATH=C:\Program Files\Tesseract-OCR"
@@ -87,7 +87,7 @@ if %ERRORLEVEL%==0 (
 echo.
 
 :: ----------------------------------------------------------------
-:: STEP 5 — Start the RAG web server
+:: STEP 5 — Launch server window (stays open on crash too)
 :: ----------------------------------------------------------------
 echo [5/5] Starting Local RAG Studio web server...
 set "PROJECT_DIR=E:\ARYAN\NIC_clean\rag-project"
@@ -96,7 +96,7 @@ set "WEB_APP=%PROJECT_DIR%\web_app.py"
 
 if not exist "%PYTHON_EXE%" (
     echo       ERROR — Python venv not found at %PYTHON_EXE%
-    echo       Please run: python -m venv E:\ARYAN\ollama_mcp_rag\.venv
+    echo       Run: python -m venv E:\ARYAN\ollama_mcp_rag\.venv
     echo       Then: pip install -r requirements.txt
     pause
     exit /b 1
@@ -108,32 +108,31 @@ if not exist "%WEB_APP%" (
     exit /b 1
 )
 
-echo       Starting server on http://127.0.0.1:8000 ...
-echo       Waiting 4 seconds for server to initialise...
+:: cmd /k keeps the server window alive after the process exits so you can
+:: read errors — it will NOT close automatically on crash or Ctrl+C
+start "RAG Studio — Server Log  |  http://127.0.0.1:8000" /D "%PROJECT_DIR%" cmd /k "echo. && echo ============================================================ && echo   RAG Studio Server  ^|  http://127.0.0.1:8000 && echo   Real-time logs below.  Close this window to stop. && echo ============================================================ && echo. && "%PYTHON_EXE%" "%WEB_APP%" & echo. & echo [SERVER EXITED — see errors above] & echo Press any key to close... & pause >NUL"
 
-:: Launch the server in a new window so it stays visible for logs
-start "RAG Studio Server" /D "%PROJECT_DIR%" "%PYTHON_EXE%" "%WEB_APP%"
-
-timeout /t 4 /nobreak >NUL
+echo       Server window opened.
+echo       Waiting 5 seconds for server to initialise...
+timeout /t 5 /nobreak >NUL
 
 :: ----------------------------------------------------------------
 :: Open browser
 :: ----------------------------------------------------------------
 echo.
 echo ============================================================
-echo   All systems ready. Opening browser...
+echo   All systems ready — opening browser
 echo ============================================================
 echo.
 echo   Web UI  : http://127.0.0.1:8000
-echo   Server  : Running in the "RAG Studio Server" window
+echo   Logs    : Watch the "RAG Studio Server Log" window
 echo   Ollama  : http://localhost:11434
-echo.
-echo   To stop : Close the "RAG Studio Server" window
+echo   Stop    : Close the "RAG Studio Server Log" window
 echo ============================================================
 echo.
 
 start "" "http://127.0.0.1:8000"
 
-:: Keep this launcher window open so the user can read any messages
-echo Press any key to close this launcher window...
+echo This launcher window can be closed safely.
+echo.
 pause >NUL
