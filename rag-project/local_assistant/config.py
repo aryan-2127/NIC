@@ -26,6 +26,11 @@ class AssistantConfig:
     mcp_server_url: str | None
     mcp_server_command: str | None
     mcp_server_args: str | None
+    log_level: str
+    log_dir: Path
+    log_max_bytes: int
+    log_backup_count: int
+    log_user_content: bool
 
 
 def _resolve_path(raw: str, base_dir: Path) -> Path:
@@ -56,4 +61,9 @@ def load_config(env_path: Path | None = None) -> AssistantConfig:
         mcp_server_url=os.getenv("MCP_SERVER_URL", "").strip() or None,
         mcp_server_command=os.getenv("MCP_SERVER_COMMAND", "").strip() or None,
         mcp_server_args=os.getenv("MCP_SERVER_ARGS", "").strip() or None,
+        log_level=os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO",
+        log_dir=_resolve_path(os.getenv("LOG_DIR", "logs").strip() or "logs", BASE_DIR),
+        log_max_bytes=int(os.getenv("LOG_MAX_BYTES", "5242880")),
+        log_backup_count=int(os.getenv("LOG_BACKUP_COUNT", "5")),
+        log_user_content=os.getenv("LOG_USER_CONTENT", "false").strip().lower() in {"1", "true", "yes", "on"},
     )

@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import ast
+import logging
 import operator
 import os
+import time
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
 
+from local_assistant.logging_config import setup_logging
 from local_assistant.rag.loader import SUPPORTED_EXTENSIONS, read_document_text
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_DOCS_DIR = Path(__file__).resolve().parents[2] / "docs"
 DOCS_DIR = Path(os.getenv("DOCS_DIR", str(DEFAULT_DOCS_DIR))).resolve()
@@ -53,24 +58,34 @@ def _eval_ast(node: ast.AST) -> float:
 @mcp_server.tool()
 def list_docs() -> list[str]:
     """List available text, Markdown, and PDF documents in the local docs directory."""
+    t0 = time.perf_counter()
     if not DOCS_DIR.exists():
+        logger.info("MCP tool=list_docs status=ok count=0 elapsed_ms=%d", round((time.perf_counter() - t0) * 1000))
         return []
-    return sorted(
+    docs = sorted(
         path.relative_to(DOCS_DIR).as_posix()
         for path in DOCS_DIR.rglob("*")
         if path.is_file() and path.suffix.lower() in SUPPORTED_EXTENSIONS
     )
+    logger.info("MCP tool=list_docs status=ok count=%d elapsed_ms=%d", len(docs), round((time.perf_counter() - t0) * 1000))
+    return docs
 
 
 @mcp_server.tool()
 def read_doc(filename: str) -> str:
     """Read the full text contents of a document inside the local docs directory."""
+    t0 = time.perf_counter()
+    logger.debug("MCP tool=read_doc args filename=%r", filename)
     target = (DOCS_DIR / filename).resolve()
     if DOCS_DIR not in target.parents and target != DOCS_DIR:
+        logger.warning("MCP tool=read_doc rejected path-traversal attempt: %r", filename)
         raise ValueError("Access denied: path escapes the docs directory.")
     if not target.is_file():
+        logger.warning("MCP tool=read_doc status=not_found filename=%r", filename)
         raise FileNotFoundError(f"Document not found: {filename}")
-    return read_document_text(target)
+    content = read_document_text(target)
+    logger.info("MCP tool=read_doc status=ok chars=%d elapsed_ms=%d", len(content), round((time.perf_counter() - t0) * 1000))
+    return content
 
 
 _IST = timezone(timedelta(hours=5, minutes=30), name="IST")
@@ -92,4 +107,6 @@ def calculate(expression: str) -> str:
 
 
 if __name__ == "__main__":
+    setup_logging("mcp")
+    logger.info("Starting MCP stdio server (docs_dir=%s)", DOCS_DIR)
     mcp_server.run(transport="stdio")

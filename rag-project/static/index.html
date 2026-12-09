@@ -126,6 +126,7 @@
     </aside>
 
     <!-- Main Workspace -->
+    <div class="panel-resizer" id="sidebarResizer" title="Drag to resize sidebar"></div>
     <main class="workspace">
       <header class="topbar">
         <div class="topbar-left">
@@ -350,11 +351,16 @@
           <span class="modal-badge" id="docModalSize">0 KB</span>
           <h3 class="modal-title mono" id="docModalTitle">document.md</h3>
         </div>
-        <button class="icon-btn" id="closeDocModalBtn" title="Close document preview">
-          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8">
-            <path d="M5 5l10 10M15 5L5 15" stroke-linecap="round" />
-          </svg>
-        </button>
+        <div class="modal-actions">
+          <input type="text" id="docSearchInput" class="modal-search-input" placeholder="Find in document…" autocomplete="off" />
+          <span class="modal-match-count mono" id="docMatchCount"></span>
+          <button class="modal-action-btn" id="copyDocBtn" title="Copy extracted text">Copy</button>
+          <button class="icon-btn" id="closeDocModalBtn" title="Close document preview">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M5 5l10 10M15 5L5 15" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
       </div>
       <pre class="modal-body mono" id="docModalBody"></pre>
     </div>

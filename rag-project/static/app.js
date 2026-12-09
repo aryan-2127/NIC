@@ -1,4 +1,4 @@
-﻿const state = {
+const state = {
   provider: "ollama",
   busy: false,
   status: null,
@@ -40,6 +40,9 @@ const els = {
   docModalTitle: document.getElementById("docModalTitle"),
   docModalSize: document.getElementById("docModalSize"),
   docModalBody: document.getElementById("docModalBody"),
+  docSearchInput: document.getElementById("docSearchInput"),
+  docMatchCount: document.getElementById("docMatchCount"),
+  copyDocBtn: document.getElementById("copyDocBtn"),
   closeDocModalBtn: document.getElementById("closeDocModalBtn"),
   toastContainer: document.getElementById("toastContainer"),
 };
@@ -400,6 +403,26 @@ async function sendQuestion(question) {
   }
 }
 
+let currentDocRawText = "";
+
+function renderDocModalContent(query = "") {
+  const raw = currentDocRawText || "(Empty document)";
+  if (!query) {
+    els.docModalBody.textContent = raw;
+    els.docMatchCount.textContent = "";
+    return;
+  }
+  const safeQuery = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const regex = new RegExp(safeQuery, "gi");
+  let count = 0;
+  const escaped = escapeHtml(raw).replace(regex, (m) => {
+    count += 1;
+    return `<mark>${m}</mark>`;
+  });
+  els.docModalBody.innerHTML = escaped;
+  els.docMatchCount.textContent = `${count} match${count === 1 ? "" : "es"}`;
+}
+
 async function openDocModal(filename) {
   try {
     const encoded = filename.split("/").map(encodeURIComponent).join("/");
@@ -411,12 +434,28 @@ async function openDocModal(filename) {
     }
     els.docModalTitle.textContent = data.name;
     els.docModalSize.textContent = formatBytes(data.size_bytes);
-    els.docModalBody.textContent = data.content || "(Empty document)";
+    currentDocRawText = data.content || "";
+    els.docSearchInput.value = "";
+    renderDocModalContent("");
     els.docModal.hidden = false;
   } catch {
     showToast("Failed to load document", true);
   }
 }
+
+els.docSearchInput.addEventListener("input", () => {
+  renderDocModalContent(els.docSearchInput.value.trim());
+});
+
+els.copyDocBtn.addEventListener("click", async () => {
+  if (!currentDocRawText) return;
+  try {
+    await navigator.clipboard.writeText(currentDocRawText);
+    showToast("Copied extracted text to clipboard");
+  } catch {
+    showToast("Could not copy to clipboard", true);
+  }
+});
 
 // Event Listeners
 els.toggleInspectorBtn.addEventListener("click", () => {
@@ -563,6 +602,41 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+function initPanelResizers() {
+  const sidebarResizer = document.getElementById("sidebarResizer");
+  const inspectorResizer = document.getElementById("inspectorResizer");
+  const root = document.documentElement;
+
+  function attachDrag(handle, onMove) {
+    if (!handle) return;
+    handle.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      handle.classList.add("dragging");
+      document.body.style.cursor = "col-resize";
+      const move = (ev) => onMove(ev.clientX);
+      const up = () => {
+        handle.classList.remove("dragging");
+        document.body.style.cursor = "";
+        window.removeEventListener("mousemove", move);
+        window.removeEventListener("mouseup", up);
+      };
+      window.addEventListener("mousemove", move);
+      window.addEventListener("mouseup", up);
+    });
+  }
+
+  attachDrag(sidebarResizer, (x) => {
+    const w = Math.max(220, Math.min(480, x));
+    root.style.setProperty("--sidebar-w", `${w}px`);
+  });
+
+  attachDrag(inspectorResizer, (x) => {
+    const w = Math.max(260, Math.min(560, window.innerWidth - x));
+    root.style.setProperty("--inspector-w", `${w}px`);
+  });
+}
+
+initPanelResizers();
 fetchStatus();
 
 // ── Resizable inspector panel ────────────────────────────

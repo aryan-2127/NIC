@@ -70,7 +70,9 @@ def extract_image_text(path: Path) -> str:
     """
     ocr_text = _try_ocr_image_path(path)
     if ocr_text:
+        logger.info("Extracted image '%s' via OCR (%d chars)", path.name, len(ocr_text))
         return f"[Image file: {path.name}]\n\n{ocr_text}"
+    logger.warning("Tesseract unavailable or no text found for image '%s'; inserting placeholder.", path.name)
     return (
         f"[Image file: {path.name}]\n"
         "[No text could be extracted — install Tesseract for OCR on image files. "

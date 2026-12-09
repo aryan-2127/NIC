@@ -21,18 +21,18 @@
 };
 
 const STEPS = [
-  { id: "pipeline",   label: "Pipeline Overview",    icon: "[map]" },
-  { id: "loading",    label: "Document Loading",      icon: "[docs]" },
-  { id: "chunking",   label: "Chunking Lab",          icon: "[cut]" },
-  { id: "embedding",  label: "Embedding",             icon: "[vec]" },
-  { id: "matrix",     label: "Embedding Matrix",      icon: "[3D]" },
-  { id: "vector",     label: "Vector Space",          icon: "[scatter]" },
-  { id: "storage",    label: "ChromaDB Storage",      icon: "[db]" },
-  { id: "prompt",     label: "Prompt Assembly",       icon: "[prompt]" },
-  { id: "agent",      label: "Agent & MCP Tools",     icon: "[agent]" },
-  { id: "toggles",    label: "Toggle Matrix",         icon: "[toggle]" },
-  { id: "sse",        label: "SSE Inspector",         icon: "[sse]" },
-  { id: "live",       label: "Run Live",              icon: "[run]" },
+  { id: "pipeline",   label: "Pipeline Overview",    icon: "🗺️" },
+  { id: "loading",    label: "Document Loading",      icon: "📄" },
+  { id: "chunking",   label: "Chunking Lab",          icon: "✂️" },
+  { id: "embedding",  label: "Embedding",             icon: "🧠" },
+  { id: "matrix",     label: "Embedding Matrix",      icon: "🧊" },
+  { id: "vector",     label: "Vector Space",          icon: "✨" },
+  { id: "storage",    label: "ChromaDB Storage",      icon: "🗄️" },
+  { id: "prompt",     label: "Prompt Assembly",       icon: "📝" },
+  { id: "agent",      label: "Agent & MCP Tools",     icon: "🤖" },
+  { id: "toggles",    label: "Toggle Matrix",         icon: "🎛️" },
+  { id: "sse",        label: "SSE Inspector",         icon: "⚡" },
+  { id: "live",       label: "Run Live",              icon: "🚀" },
 ];
 
 const SAMPLE_TEXT = `Local RAG Studio is a fully local question-answering system.
@@ -142,7 +142,7 @@ function buildOverlayHTML() {
             <div class="wf-stage-label" id="wfStageLabel">Stage A</div>
             <div class="wf-stage-title" id="wfStageTitle">Pipeline Overview</div>
           </div>
-          <span class="wf-demo-badge" id="wfDemoBadge" style="display:none">â[gear] ï¸ Demo mode</span>
+          <span class="wf-demo-badge" id="wfDemoBadge" style="display:none">⚙️ Demo mode</span>
         </div>
         <div class="wf-topbar-controls">
           <button class="wf-ctrl-btn" id="wfPrevBtn" aria-label="Previous step">-> Prev</button>
@@ -566,7 +566,7 @@ function buildModuleH() {
       <div class="wf-react-loop" id="wfReactLoop">
         ${["Thought","Action","Observation","Thought","Action","Final Answer"].map((s,i)=>`
         <div class="wf-react-step" id="wfReactStep${i}">
-          <div class="wf-react-icon">${["ð§ ","â[gear]¡","ð","ð§ ","â[gear]¡","âx"][i]}</div>
+          <div class="wf-react-icon">${["🧠","⚙️","📥","🧠","⚙️","✅"][i]}</div>
           <div>
             <div class="wf-react-label">${s}</div>
             <div class="wf-react-content" id="wfReactContent${i}">${getReactStepDefault(i)}</div>
@@ -670,12 +670,12 @@ function buildModuleJ() {
 
 function buildModuleK() {
   const stages = [
-    { id:"embed_q",   icon:"[vec]", label:"Embed question" },
-    { id:"retrieve",  icon:"ð", label:"ChromaDB retrieve" },
-    { id:"prompt",    icon:"[prompt]", label:"Assemble prompt" },
-    { id:"agent",     icon:"[agent]", label:"Agent ReAct loop" },
-    { id:"stream",    icon:"[sse]", label:"Stream tokens" },
-    { id:"done",      icon:"âx", label:"Done" },
+    { id:"embed_q",   icon:"🧠", label:"Embed question" },
+    { id:"retrieve",  icon:"🗄️", label:"ChromaDB retrieve" },
+    { id:"prompt",    icon:"📝", label:"Assemble prompt" },
+    { id:"agent",     icon:"🤖", label:"Agent ReAct loop" },
+    { id:"stream",    icon:"⚡", label:"Stream tokens" },
+    { id:"done",      icon:"✅", label:"Done" },
   ];
   const stageHtml = stages.map(s=>`
     <div class="wf-live-stage pending" id="wfLiveStage-${s.id}">

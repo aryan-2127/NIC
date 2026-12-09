@@ -4,8 +4,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 import sys
 from pathlib import Path
+
+from local_assistant.logging_config import setup_logging
+
+logger = logging.getLogger(__name__)
 
 from agentscope.agent import Agent, ReActConfig
 from agentscope.credential import OllamaCredential
@@ -219,14 +224,27 @@ def parse_args(config: AssistantConfig) -> argparse.Namespace:
 
 def main() -> None:
     """CLI entry point with friendly Ollama, RAG, and MCP error diagnostics."""
+    setup_logging("cli")
     config = load_config()
     args = parse_args(config)
+    logger.info(
+        "CLI starting: interactive=%s provider=%s no_rag=%s no_mcp=%s reindex=%s top_k=%d",
+        args.interactive,
+        args.provider or config.llm_provider,
+        args.no_rag,
+        args.no_mcp,
+        args.reindex,
+        args.top_k,
+    )
 
     try:
         asyncio.run(run_session(args=args, config=config))
+        logger.info("CLI session finished")
     except KeyboardInterrupt:
+        logger.info("CLI session interrupted by user")
         print("\nSession closed.")
     except Exception as exc:  # noqa: BLE001 - friendly CLI diagnostics
+        logger.exception("CLI session failed")
         err_text = str(exc)
         err_lower = err_text.lower()
         if "connection" in err_lower or "refused" in err_lower or "11434" in err_lower:

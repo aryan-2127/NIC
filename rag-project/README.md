@@ -911,3 +911,38 @@ Yes. Set MCP_SERVER_URL=http://your-server/mcp for an HTTP server, or set MCP_SE
 **Q: How do I clear the conversation history?**
 Click **New Chat** in the sidebar. This calls /api/reset on the backend, which clears the AgentScope AgentState for all providers.
 
+
+
+## Logging
+
+Structured logs are written to both `stderr` and rotating files in `LOG_DIR` (`logs/web.log`, `logs/mcp.log`, `logs/cli.log`). All log files are git-ignored (only `logs/.gitkeep` is tracked).
+
+### Environment Variables
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, or `ERROR` |
+| `LOG_DIR` | `logs` | Directory for rotating log files |
+| `LOG_MAX_BYTES` | `5242880` | Rotate log file at 5 MB |
+| `LOG_BACKUP_COUNT` | `5` | Number of rotated backup files to keep |
+| `LOG_USER_CONTENT` | `false` | If `true`, `DEBUG` logs may include question/answer text |
+
+### Privacy Rules
+- User questions, retrieved chunk text, document contents, and model answers are **never** logged at `INFO` or above.
+- At `INFO`, only lengths, counts, filenames, `request_id`, flags, and timings are logged.
+- The MCP stdio server writes logs only to `stderr` and `logs/mcp.log` (never `stdout`).
+
+### Tailing Logs
+- **Windows (PowerShell)**: `Get-Content logs\web.log -Wait`
+- **macOS / Linux**: `tail -f logs/web.log`
+
+
+## Workflow Studio
+
+The web UI (`http://127.0.0.1:8000`) includes an interactive **Workflow** section (`static/workflow.js`) that visualizes and lets you inspect every stage of the local RAG + MCP pipeline:
+
+- **Pipeline Overview & Document Loading**: Interactive architecture map and per-file extraction inspection.
+- **Chunking Lab & Embedding**: Live chunking parameter exploration and Ollama `nomic-embed-text` embedding inspection.
+- **Embedding Matrix (2D Heatmap & 3D Rotate)**: Interactive 3-axis 3D canvas (`X: Chunk Index`, `Y: Embed Value`, `Z: Dimension`) and 2D heatmap view.
+- **Vector Space & ChromaDB Storage**: 2D/3D vector projection and stored chunk inspection.
+- **Prompt Assembly, Agent & MCP Tools, Toggle Matrix, SSE Inspector, and Run Live**: Step-by-step ReAct loop animation, MCP tool tester, and live SSE token stream inspector.

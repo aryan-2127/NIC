@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import time
 import urllib.error
 import urllib.request
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -21,6 +23,7 @@ from agentscope.permission._types import PermissionMode
 from agentscope.state import AgentState
 from agentscope.tool import FunctionTool, Toolkit
 from starlette.applications import Starlette
+from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, StreamingResponse
 from starlette.routing import Mount, Route
@@ -32,10 +35,14 @@ from assistant_agent import (
     build_rag_tool,
 )
 from local_assistant.config import BASE_DIR, AssistantConfig, load_config
+from local_assistant.logging_config import REQUEST_ID_VAR, setup_logging
 from local_assistant.mcp import MCPServerConfig, MCPSessionManager
 from local_assistant.mcp.server import get_current_datetime as _get_current_datetime_fn
 from local_assistant.rag import RAGPipeline, format_context
 from local_assistant.rag.loader import SUPPORTED_EXTENSIONS, read_document_text
+
+setup_logging("web")
+logger = logging.getLogger(__name__)
 
 STATIC_DIR = BASE_DIR / "static"
 
@@ -108,6 +115,15 @@ def _resolve_doc_path(docs_dir: Path, filename: str) -> Path:
 async def lifespan(app: Starlette):
     config = load_config()
     runtime = AppRuntime(config=config)
+    ollama_ok = await asyncio.to_thread(_check_ollama_reachable, config.ollama_base_url)
+    logger.info(
+        "Server starting: provider=ollama chat_model=%s embed_model=%s chunk_size=%d top_k=%d ollama_reachable=%s",
+        config.ollama_chat_model,
+        config.ollama_embed_model,
+        config.chunk_size,
+        config.top_k,
+        ollama_ok,
+    )
 
     # Ensure vector store is indexed in the background if empty so startup never blocks.
     async def _warm_index() -> None:
@@ -262,6 +278,7 @@ async def api_chat(request: Request) -> JSONResponse:
             reply = await agent.reply(UserMsg(name="User", content=prompt_text))
             answer = reply.get_text_content() or "(No text content returned.)"
         except Exception as exc:
+            logger.exception("Chat request failed")
             return JSONResponse(
                 {"error": f"{type(exc).__name__}: {exc}"},
                 status_code=502,
@@ -269,6 +286,19 @@ async def api_chat(request: Request) -> JSONResponse:
 
         latency_ms = round((time.perf_counter() - start_time) * 1000)
         active_model = runtime.config.ollama_chat_model
+        logger.info(
+            "chat completed use_rag=%s use_mcp=%s top_k=%d chunks=%d sources=%s latency_ms=%d model=%s/%s",
+            use_rag,
+            use_mcp,
+            top_k,
+            len(retrieved_chunks),
+            sources,
+            latency_ms,
+            provider,
+            active_model,
+        )
+        if runtime.config.log_user_content:
+            logger.debug("chat user_content question=%r answer=%r", question, answer)
 
         return JSONResponse(
             {
@@ -386,11 +416,24 @@ async def api_chat_stream(request: Request) -> StreamingResponse:
                                 streamed_text = text
                                 yield f"data: {json.dumps({'type': 'delta', 'delta': text})}\n\n"
         except Exception as exc:
+            logger.exception("Streaming chat request failed")
             yield f"data: {json.dumps({'type': 'error', 'error': f'{type(exc).__name__}: {exc}'})}\n\n"
             return
 
         latency_ms = round((time.perf_counter() - start_time) * 1000)
         active_model = runtime.config.ollama_chat_model
+        logger.info(
+            "chat_stream completed use_rag=%s use_mcp=%s top_k=%d chunks=%d sources=%s latency_ms=%d model=ollama/%s",
+            use_rag,
+            use_mcp,
+            top_k,
+            len(retrieved_chunks),
+            sources,
+            latency_ms,
+            active_model,
+        )
+        if runtime.config.log_user_content:
+            logger.debug("chat_stream user_content question=%r answer=%r", question, streamed_text)
 
         yield f"data: {json.dumps({'type': 'done', 'sources': sources, 'chunks': [{'source': c.source, 'chunk_index': c.chunk_index, 'text': c.text, 'distance': round(c.distance, 4)} for c in retrieved_chunks], 'latency_ms': latency_ms, 'provider': 'ollama', 'model': active_model})}\n\n"
 
@@ -808,6 +851,17 @@ routes = [
 ]
 
 app = Starlette(routes=routes, lifespan=lifespan)
+
+
+async def request_id_middleware(request: Request, call_next):
+    token = REQUEST_ID_VAR.set(uuid.uuid4().hex[:8])
+    try:
+        return await call_next(request)
+    finally:
+        REQUEST_ID_VAR.reset(token)
+
+
+app.add_middleware(BaseHTTPMiddleware, dispatch=request_id_middleware)
 
 if __name__ == "__main__":
     import uvicorn

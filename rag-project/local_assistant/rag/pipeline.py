@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 from pathlib import Path
+import time
 from typing import Iterable
 
 import chromadb
 import ollama
 
 from .loader import SUPPORTED_EXTENSIONS, read_document_text
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -146,6 +150,7 @@ class OllamaEmbedder:
         vectors: list[list[float]] = []
         for start in range(0, len(texts), batch_size):
             batch = texts[start : start + batch_size]
+            logger.debug("Embedding batch %d..%d of %d", start + 1, start + len(batch), len(texts))
             response = self._client.embed(model=self.model, input=batch)
             vectors.extend(list(vector) for vector in response.embeddings)
         return vectors
@@ -260,8 +265,10 @@ class RAGPipeline:
             collection_name=collection_name,
         )
 
-    def index_documents(self, reset: bool = False, batch_size: int = 32) -> int:
+    def index_documents(self, reset: bool = False, batch_size: int = 16) -> int:
         """Load, chunk, embed, and store documents incrementally; returns indexed chunk count."""
+        t0 = time.perf_counter()
+        logger.info("Indexing started (reset=%s, docs_dir=%s)", reset, self.docs_dir)
         documents = load_documents(self.docs_dir)
         chunks = chunk_documents(
             documents,
@@ -271,6 +278,7 @@ class RAGPipeline:
         if reset:
             self.store.reset()
         if not chunks:
+            logger.info("Indexing finished: 0 chunks (0 files)")
             return 0
 
         existing_ids: set[str] = set()
@@ -282,7 +290,16 @@ class RAGPipeline:
             batch = pending[start : start + batch_size]
             embeddings = self.embedder.embed_texts([ch.text for ch in batch], batch_size=batch_size)
             self.store.upsert_chunks(batch, embeddings)
-        return self.store.count()
+        total = self.store.count()
+        logger.info(
+            "Indexing finished: files=%d chunks_created=%d upserted=%d total_in_store=%d elapsed_ms=%d",
+            len(documents),
+            len(chunks),
+            len(pending),
+            total,
+            round((time.perf_counter() - t0) * 1000),
+        )
+        return total
 
     def index_file(self, path: Path, batch_size: int = 32) -> int:
         """Index or update a single document file without re-embedding other files."""
@@ -311,8 +328,17 @@ class RAGPipeline:
         """Embed ``query`` and return top-k matching chunks with source filenames."""
         if not query.strip():
             return []
+        t0 = time.perf_counter()
         query_vector = self.embedder.embed_texts([query])[0]
-        return self.store.query(query_embedding=query_vector, top_k=top_k)
+        results = self.store.query(query_embedding=query_vector, top_k=top_k)
+        logger.info(
+            "Retrieved top_k=%d returned=%d distances=%s elapsed_ms=%d",
+            top_k,
+            len(results),
+            [round(c.distance, 4) for c in results],
+            round((time.perf_counter() - t0) * 1000),
+        )
+        return results
 
 
 def format_context(chunks: list[RetrievedChunk]) -> str:
