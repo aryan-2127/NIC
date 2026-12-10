@@ -1,4 +1,4 @@
-﻿const WF = {
+const WF = {
   currentStep: 0,
   demoMode: false,
   config: null,          // from /api/workflow/config
@@ -13,9 +13,23 @@
   },
   // per-module state
   chunking: { size: 500, overlap: 100, text: "", chunks: [] },
-  embedding: { vectors: [], ids: [], shape: [0, 0] },
-  projection: { points: [], loaded: false },
-  scatter: { canvas: null, ctx: null, zoom: 1, panX: 0, panY: 0, dragging: false, lastX: 0, lastY: 0, hiddenFiles: new Set() },
+  embedding: { vectors: [], ids: [], metadata: [], documents: [], shape: [0, 0] },
+  matrix: {
+    view: "3d",
+    cam: { rotX: 0.42, rotY: -0.62, zoom: 1.0, dragging: false, moved: false, lastX: 0, lastY: 0 },
+    bars3d: [],
+    hoverBar: null,
+    listenersAttached: false,
+    draw3d: null,
+    draw2d: null,
+  },
+  projection: { points: [], loaded: false, totalChunks: 0, sourcesCount: 0, varianceExplained: [0, 0] },
+  scatter: {
+    canvas: null, ctx: null, zoom: 1, panX: 0, panY: 0,
+    dragging: false, moved: false, lastX: 0, lastY: 0,
+    hiddenFiles: new Set(), hoverIdx: -1, selectedIdx: -1,
+    screenPts: [], listenersAttached: false,
+  },
   live: { stages: [], startTime: 0 },
   sse: { frames: [], simulating: false },
 };
@@ -447,35 +461,36 @@ function buildModuleD() {
 
 function buildModuleMatrix() {
   return moduleShell("matrix", "E", "Embedding Matrix",
-    `Interactive 3D visualization - <strong>X axis = chunk index</strong>, <strong>Y axis = embedding value</strong>, <strong>Z axis = dimension</strong>. Drag to rotate freely. The 2D heatmap tab shows the full grid.`,
+    `Interactive 3D bar chart of stored embeddings — <strong>X = chunk index</strong>, <strong>Y = embedding value</strong> (positive up, negative down), <strong>Z = dimension</strong>. Drag to rotate, scroll to zoom, or switch to the 2D Heatmap.`,
     `<div class="wf-card">
-      <div class="wf-card-title" style="display:flex;justify-content:space-between;align-items:center">
+      <div class="wf-card-title" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
         <span>Matrix <span class="mono" id="wfMatrixShape" style="color:var(--text-muted);font-size:11px">loading...</span></span>
-        <div class="wf-view-toggle">
+        <div class="wf-view-toggle" style="margin-bottom:0">
           <button class="wf-view-btn" id="wfMatrix2dBtn">2D Heatmap</button>
           <button class="wf-view-btn active" id="wfMatrix3dBtn">3D Rotate</button>
+          <button class="wf-view-btn" id="wfMatrixResetBtn" title="Reset 3D camera">Reset View</button>
         </div>
       </div>
-      <div id="wfMatrix3dPane" style="position:relative;border-radius:var(--radius-sm);border:1px solid var(--border-subtle);background:#1a1612;overflow:hidden">
-        <canvas id="wfMatrix3dCanvas" style="display:block;width:100%;cursor:grab" height="420"></canvas>
-        <div style="position:absolute;bottom:8px;left:12px;font-size:11px;color:rgba(255,255,255,0.4);font-family:var(--font-mono)">drag to rotate . scroll to zoom</div>
-        <div id="wfMatrix3dTip" style="position:absolute;display:none;padding:5px 9px;background:rgba(26,22,18,0.9);border:1px solid rgba(255,255,255,0.15);border-radius:6px;font-size:11px;font-family:var(--font-mono);color:#f0ebe4;pointer-events:none"></div>
+      <div id="wfMatrix3dPane" style="position:relative;border-radius:var(--radius-sm);border:1px solid var(--border-subtle);background:#1a1612;overflow:hidden;margin-top:10px">
+        <canvas id="wfMatrix3dCanvas" style="display:block;width:100%;height:420px;cursor:grab" height="420"></canvas>
+        <div style="position:absolute;bottom:8px;left:12px;font-size:11px;color:rgba(255,255,255,0.5);font-family:var(--font-mono);pointer-events:none">drag to rotate · scroll to zoom · click bar to inspect</div>
+        <div id="wfMatrix3dTip" style="position:absolute;display:none;padding:6px 10px;background:rgba(26,22,18,0.94);border:1px solid rgba(255,255,255,0.18);border-radius:6px;font-size:11px;font-family:var(--font-mono);color:#f0ebe4;pointer-events:none;z-index:5;white-space:nowrap"></div>
       </div>
-      <div id="wfMatrix2dPane" style="display:none;position:relative;border-radius:var(--radius-sm);border:1px solid var(--border-subtle);overflow:hidden">
-        <canvas id="wfMatrixCanvas" height="300" style="width:100%;display:block;cursor:crosshair"></canvas>
-        <div class="wf-canvas-tooltip" id="wfMatrixTooltip" style="display:none;position:fixed"></div>
+      <div id="wfMatrix2dPane" style="display:none;position:relative;border-radius:var(--radius-sm);border:1px solid var(--border-subtle);background:#1a1612;overflow:hidden;margin-top:10px">
+        <canvas id="wfMatrixCanvas" height="320" style="width:100%;display:block;cursor:crosshair"></canvas>
+        <div class="wf-canvas-tooltip" id="wfMatrixTooltip" style="display:none;position:fixed;z-index:20"></div>
       </div>
       <p style="font-size:11px;color:var(--text-muted);margin:8px 0 0">
-        3D view shows first <strong id="wfMatrix3dInfo"> "</strong> chunks x <strong id="wfMatrix3dDims"> "</strong> dims for performance.
-        Colors: <span style="color:#e05050">&#9632;</span> positive &nbsp; <span style="color:#5080e0">&#9632;</span> negative.
+        3D view plots <strong id="wfMatrix3dInfo">—</strong> balanced chunks × <strong id="wfMatrix3dDims">—</strong> dims.
+        Colors: <span style="color:#e05555">&#9632;</span> positive (up) &nbsp; <span style="color:#5b94eb">&#9632;</span> negative (down).
       </p>
     </div>
     <div class="wf-card" id="wfMatrixChunkCard" style="display:none">
-      <div class="wf-card-title">Selected chunk</div>
+      <div class="wf-card-title" id="wfMatrixChunkTitle">Selected chunk</div>
       <div class="wf-text-preview" id="wfMatrixChunkText"></div>
     </div>`,
-    `<code>pipeline.py</code> > <code>LocalVectorStore._collection.get()</code> returns stored embeddings.<br>
-    3D view: software-rendered bar chart using canvas 2D API with rotation matrix math. Full matrix shape e.g. <strong>4775 x 768</strong>, sampled to <=40 chunks x <=64 dims for the 3D view.`
+    `<code>web_app.py</code> > <code>/api/workflow/embeddings</code> samples evenly across every indexed document.<br>
+    3D view: perspective-projected bars with back-face culling and painter's sorting around the <code>y = 0</code> reference plane.`
   );
 }
 
@@ -754,6 +769,9 @@ function attachNavListeners() {
     // Embedding module
     setupEmbeddingModule();
 
+    // Vector space module
+    setupVectorSpaceModule();
+
     // Prompt assembly
     setupPromptModule();
 
@@ -813,7 +831,7 @@ function goToStep(idx) {
   });
 
   // Update topbar
-  const labels = ["A","B","C","D","E","F","G","H","I","J","K","K"];
+  const labels = ["A","B","C","D","E","F","G","H","I","J","K","L"];
   document.getElementById("wfStageLabel").textContent = `Stage ${labels[idx]}`;
   document.getElementById("wfStageTitle").textContent = STEPS[idx].label;
 
@@ -905,11 +923,17 @@ async function loadEmbeddings() {
 async function loadProjection() {
   if (WF.projection.loaded) return;
   try {
-    const r = await fetch("/api/workflow/projection?limit=500");
+    const r = await fetch("/api/workflow/projection?limit=300");
     if (!r.ok) throw new Error();
     const d = await r.json();
     if (d.points && d.points.length > 0) {
-      WF.projection = { ...d, loaded: true };
+      WF.projection = {
+        points: d.points,
+        totalChunks: d.total_chunks || d.points.length,
+        sourcesCount: d.sources_count || new Set(d.points.map(p => p.source)).size,
+        varianceExplained: d.variance_explained || [0, 0],
+        loaded: true,
+      };
     } else {
       throw new Error("empty");
     }
@@ -918,16 +942,31 @@ async function loadProjection() {
     if (WF.embedding.vectors && WF.embedding.vectors.length > 0) {
       const vecs = WF.embedding.vectors;
       const metas = WF.embedding.metadata || [];
+      const docs = WF.embedding.documents || [];
       const points = vecs.map((v, i) => ({
-        x: v[0] * 10 + v[2] * 5,
-        y: v[1] * 10 + v[3] * 5,
+        x: v[0] * 10 + (v[2] || 0) * 5,
+        y: v[1] * 10 + (v[3] || 0) * 5,
         source: metas[i]?.source || `doc_${i % 3}`,
         chunk_index: metas[i]?.chunk_index || i,
+        preview: (docs[i] || "").slice(0, 160),
       }));
-      WF.projection = { points, loaded: true };
+      WF.projection = {
+        points,
+        totalChunks: points.length,
+        sourcesCount: new Set(points.map(p => p.source)).size,
+        varianceExplained: [0, 0],
+        loaded: true,
+      };
       wfLog("info", `Vector space: using client-side demo projection (${points.length} points)`);
     } else {
-      WF.projection = { points: generateDemoPoints(), loaded: true };
+      const demoPts = generateDemoPoints();
+      WF.projection = {
+        points: demoPts,
+        totalChunks: demoPts.length,
+        sourcesCount: 3,
+        varianceExplained: [0, 0],
+        loaded: true,
+      };
       wfLog("warn", "Vector space: no embeddings available, using synthetic demo");
     }
   }
@@ -1422,12 +1461,30 @@ function renderEmbeddingViz() {
 }
 
 // -E (Matrix) --
+function _showMatrixChunk(ri) {
+  const meta = WF.embedding.metadata?.[ri];
+  const docText = WF.embedding.documents?.[ri] || "";
+  const card = document.getElementById("wfMatrixChunkCard");
+  const title = document.getElementById("wfMatrixChunkTitle");
+  const txt = document.getElementById("wfMatrixChunkText");
+  if (!card || !txt) return;
+  card.style.display = "block";
+  if (title) {
+    title.textContent = meta
+      ? `Selected chunk — ${meta.source} (chunk #${meta.chunk_index})`
+      : `Selected chunk — Row ${ri}`;
+  }
+  txt.textContent = docText || (meta ? `${meta.source} - chunk #${meta.chunk_index}` : `Row ${ri}`);
+}
+
 async function activateMatrix() {
   await loadEmbeddings();
   const vecs = WF.embedding.vectors || [];
   const shape = WF.embedding.shape || [vecs.length, vecs[0]?.length || 0];
-  document.getElementById("wfMatrixShape").textContent =
-    `${shape[0]} x ${shape[1]}`;
+  const shapeEl = document.getElementById("wfMatrixShape");
+  if (shapeEl) {
+    shapeEl.textContent = `${shape[0]} x ${shape[1]} (showing ${vecs.length} balanced)`;
+  }
 
   if (vecs.length === 0) {
     document.getElementById("wfMatrix3dInfo").textContent = "0";
@@ -1435,8 +1492,8 @@ async function activateMatrix() {
     return;
   }
 
-  // Sample for 3D view: max 40 chunks x 64 dims
-  const MAX_ROWS = 40, MAX_DIMS = 64;
+  // Sample for 3D view: max 36 chunks x 48 dims for crisp readable bars
+  const MAX_ROWS = 36, MAX_DIMS = 48;
   const rows3d = Math.min(vecs.length, MAX_ROWS);
   const dims3d = Math.min(vecs[0]?.length || 0, MAX_DIMS);
   const data3d = vecs.slice(0, rows3d).map(v => v.slice(0, dims3d));
@@ -1444,327 +1501,596 @@ async function activateMatrix() {
   document.getElementById("wfMatrix3dInfo").textContent = rows3d;
   document.getElementById("wfMatrix3dDims").textContent = dims3d;
 
-  const allVals = data3d.flat();
-  const maxAbs = Math.max(...allVals.map(Math.abs), 0.001);
-
-  wfLog("info", `Matrix 3D: ${rows3d} chunks x ${dims3d} dims, maxAbs=${maxAbs.toFixed(3)}`);
+  let maxAbs = 0.001;
+  for (let r = 0; r < vecs.length; r++) {
+    const row = vecs[r];
+    for (let c = 0; c < row.length; c++) {
+      const a = Math.abs(row[c]);
+      if (a > maxAbs) maxAbs = a;
+    }
+  }
+  let maxAbs3d = 0.001;
+  for (let r = 0; r < data3d.length; r++) {
+    for (let c = 0; c < data3d[r].length; c++) {
+      const a = Math.abs(data3d[r][c]);
+      if (a > maxAbs3d) maxAbs3d = a;
+    }
+  }
 
   // -2D heatmap --
-  const canvas2d = document.getElementById("wfMatrixCanvas");
-  if (canvas2d) {
-    const W2 = canvas2d.clientWidth || 800;
-    canvas2d.width = W2;
-    const rows2d = vecs.length, cols2d = vecs[0]?.length || 0;
-    const cellH2 = Math.max(2, Math.floor(280 / rows2d));
-    canvas2d.height = rows2d * cellH2;
-    const ctx2 = canvas2d.getContext("2d");
-    const cellW2 = W2 / cols2d;
-    vecs.forEach((row, ri) => {
-      row.forEach((v, ci) => {
-        const t = v / maxAbs;
-        const r = t > 0 ? Math.round(t * 200 + 30) : 30;
-        const b = t < 0 ? Math.round(-t * 200 + 30) : 30;
-        ctx2.fillStyle = `rgb(${r},30,${b})`;
-        ctx2.fillRect(ci * cellW2, ri * cellH2, Math.max(cellW2, 1), cellH2);
-      });
-    });
-    const tooltip2 = document.getElementById("wfMatrixTooltip");
-    canvas2d.addEventListener("mousemove", e => {
-      const rect = canvas2d.getBoundingClientRect();
-      const mx = (e.clientX - rect.left) / rect.width * W2;
-      const my = (e.clientY - rect.top) / rect.height * canvas2d.height;
-      const ci = Math.floor(mx / cellW2), ri = Math.floor(my / cellH2);
-      if (ri >= 0 && ri < rows2d && ci >= 0 && ci < cols2d && tooltip2) {
-        tooltip2.style.display = "block";
-        tooltip2.style.left = (e.clientX + 10) + "px";
-        tooltip2.style.top = (e.clientY - 30) + "px";
-        tooltip2.textContent = `chunk ${ri}, dim ${ci} = ${vecs[ri][ci].toFixed(4)}`;
+  function draw2D() {
+    const canvas2d = document.getElementById("wfMatrixCanvas");
+    if (!canvas2d) return;
+    const pane2d = document.getElementById("wfMatrix2dPane");
+    const W = (pane2d?.clientWidth || canvas2d.parentElement?.clientWidth || 780);
+    const padL = 44, padR = 16, padT = 22, padB = 34;
+    const plotW = Math.max(200, W - padL - padR);
+    const rows2d = vecs.length, cols2d = vecs[0]?.length || 1;
+    const cellH = Math.max(2, Math.min(8, Math.floor(300 / rows2d)));
+    const plotH = rows2d * cellH;
+    const H = padT + plotH + padB;
+    const dpr = window.devicePixelRatio || 1;
+    canvas2d.width = Math.round(W * dpr);
+    canvas2d.height = Math.round(H * dpr);
+    canvas2d.style.height = H + "px";
+
+    const ctx = canvas2d.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = "#1a1612";
+    ctx.fillRect(0, 0, W, H);
+
+    // Draw cells using offscreen ImageData scaled cleanly
+    const cellW = plotW / cols2d;
+    for (let ri = 0; ri < rows2d; ri++) {
+      const row = vecs[ri];
+      const y = padT + ri * cellH;
+      for (let ci = 0; ci < cols2d; ci++) {
+        const t = row[ci] / maxAbs;
+        let r = 34, g = 29, b = 24;
+        if (t > 0) {
+          r = Math.round(34 + t * 200);
+          g = Math.round(29 + t * 50);
+          b = Math.round(24 + t * 50);
+        } else if (t < 0) {
+          const nt = -t;
+          r = Math.round(34 + nt * 45);
+          g = Math.round(29 + nt * 105);
+          b = Math.round(24 + nt * 205);
+        }
+        ctx.fillStyle = `rgb(${r},${g},${b})`;
+        ctx.fillRect(padL + ci * cellW, y, Math.ceil(cellW), cellH);
       }
+    }
+
+    // Labels & ticks
+    ctx.fillStyle = "rgba(240,235,228,0.65)";
+    ctx.font = "10px JetBrains Mono, monospace";
+    ctx.textAlign = "right";
+    [0, Math.floor(rows2d / 2), rows2d - 1].forEach(ri => {
+      ctx.fillText(String(ri), padL - 6, padT + ri * cellH + Math.min(cellH, 8));
     });
-    canvas2d.addEventListener("mouseleave", () => { if (tooltip2) tooltip2.style.display = "none"; });
-    canvas2d.addEventListener("click", e => {
-      const rect = canvas2d.getBoundingClientRect();
-      const my = (e.clientY - rect.top) / rect.height * canvas2d.height;
-      const ri = Math.floor(my / (canvas2d.height / rows2d));
-      if (ri >= 0 && ri < rows2d) {
-        const meta = WF.embedding.metadata?.[ri];
-        const card = document.getElementById("wfMatrixChunkCard");
-        if (card) card.style.display = "block";
-        const txt = document.getElementById("wfMatrixChunkText");
-        if (txt) txt.textContent = meta ? `${meta.source} - chunk #${meta.chunk_index}` : `Row ${ri}`;
-      }
+    ctx.textAlign = "center";
+    [0, Math.floor(cols2d * 0.25), Math.floor(cols2d * 0.5), Math.floor(cols2d * 0.75), cols2d - 1].forEach(ci => {
+      ctx.fillText(String(ci), padL + ci * cellW, padT + plotH + 14);
     });
+    ctx.textAlign = "left";
+    ctx.fillText(`Chunks (0..${rows2d - 1})`, padL, 14);
+    ctx.textAlign = "right";
+    ctx.fillText(`Dimensions (0..${cols2d - 1})`, padL + plotW, padT + plotH + 27);
+
+    // Color scale bar
+    const barX = padL, barY = padT + plotH + 20, barW = 120, barH = 8;
+    const grad = ctx.createLinearGradient(barX, 0, barX + barW, 0);
+    grad.addColorStop(0, "#4f86e5");
+    grad.addColorStop(0.5, "#221d18");
+    grad.addColorStop(1, "#e85050");
+    ctx.fillStyle = grad;
+    ctx.fillRect(barX, barY, barW, barH);
+    ctx.fillStyle = "rgba(240,235,228,0.65)";
+    ctx.textAlign = "left";
+    ctx.fillText(`-${maxAbs.toFixed(2)} to +${maxAbs.toFixed(2)}`, barX + barW + 8, barY + 8);
+
+    WF.matrix._2dGeo = { padL, padT, plotW, plotH, rows2d, cols2d, cellW, cellH };
   }
 
   // -3D rotating bar chart --
-  const canvas3d = document.getElementById("wfMatrix3dCanvas");
-  if (!canvas3d) return;
-
-  // Camera state
-  const cam = { rotX: 0.4, rotY: -0.6, zoom: 1.0, dragging: false, lastX: 0, lastY: 0 };
-
-  // -Pure JS 3D math --
   function mulMat(a, b) {
-    // 4x4 matrix multiply (row-major)
     const r = new Float32Array(16);
     for (let i = 0; i < 4; i++)
       for (let j = 0; j < 4; j++)
         for (let k = 0; k < 4; k++)
-          r[i*4+j] += a[i*4+k] * b[k*4+j];
+          r[i * 4 + j] += a[i * 4 + k] * b[k * 4 + j];
     return r;
   }
-
-  function rotX(a) {
+  function matRotX(a) {
     const c = Math.cos(a), s = Math.sin(a);
     return new Float32Array([1,0,0,0, 0,c,-s,0, 0,s,c,0, 0,0,0,1]);
   }
-  function rotY(a) {
+  function matRotY(a) {
     const c = Math.cos(a), s = Math.sin(a);
     return new Float32Array([c,0,s,0, 0,1,0,0, -s,0,c,0, 0,0,0,1]);
   }
-
   function transform(m, x, y, z) {
     return {
-      x: m[0]*x + m[1]*y + m[2]*z + m[3],
-      y: m[4]*x + m[5]*y + m[6]*z + m[7],
-      z: m[8]*x + m[9]*y + m[10]*z + m[11],
+      x: m[0] * x + m[1] * y + m[2] * z,
+      y: m[4] * x + m[5] * y + m[6] * z,
+      z: m[8] * x + m[9] * y + m[10] * z,
     };
   }
-
-  function project(pt, W, H, fov=600) {
-    const scale = fov / (fov + pt.z * cam.zoom * 80 + 200) * cam.zoom;
+  function project(pt, W, H, baseScale, zoom) {
+    const fov = 5.5;
+    const persp = fov / Math.max(1.2, fov + pt.z * 0.9);
     return {
-      sx: W/2 + pt.x * scale * 1.4,
-      sy: H/2 - pt.y * scale * 1.4,
-      scale,
+      sx: W * 0.5 + pt.x * baseScale * persp * zoom,
+      sy: H * 0.52 - pt.y * baseScale * persp * zoom,
+      persp,
     };
   }
 
-  function valToColor(v, maxA) {
-    const t = v / maxA;
-    if (t > 0) {
-      const i = Math.min(255, Math.round(t * 220));
-      return `rgb(${180+i*0.3|0},${40+i*0.1|0},${40+i*0.1|0})`;
-    } else {
-      const i = Math.min(255, Math.round(-t * 220));
-      return `rgb(${40+i*0.1|0},${40+i*0.1|0},${180+i*0.3|0})`;
-    }
-  }
-
-  function draw() {
-    const W = canvas3d.clientWidth || 800;
-    canvas3d.width = W;
+  function draw3D() {
+    const canvas3d = document.getElementById("wfMatrix3dCanvas");
+    if (!canvas3d) return;
+    const pane = document.getElementById("wfMatrix3dPane");
+    const W = pane?.clientWidth || canvas3d.clientWidth || 780;
     const H = 420;
-    canvas3d.height = H;
+    const dpr = window.devicePixelRatio || 1;
+    canvas3d.width = Math.round(W * dpr);
+    canvas3d.height = Math.round(H * dpr);
+    canvas3d.style.height = H + "px";
+
     const ctx = canvas3d.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = "#1a1612";
     ctx.fillRect(0, 0, W, H);
 
-    const M = mulMat(rotY(cam.rotY), rotX(cam.rotX));
+    const cam = WF.matrix.cam;
+    const M = mulMat(matRotX(cam.rotX), matRotY(cam.rotY));
+    const baseScale = Math.min(W, H) * 0.34;
 
-    // Normalised grid coords: chunk [0..1], dim [0..1], value [-1..1]
+    // 1. Subtle y=0 reference grid plane
+    ctx.strokeStyle = "rgba(255,255,255,0.08)";
+    ctx.lineWidth = 1;
+    for (let g = 0; g <= 4; g++) {
+      const t = -1 + (g / 4) * 2;
+      let a = project(transform(M, t, 0, -1), W, H, baseScale, cam.zoom);
+      let b = project(transform(M, t, 0, 1), W, H, baseScale, cam.zoom);
+      ctx.beginPath(); ctx.moveTo(a.sx, a.sy); ctx.lineTo(b.sx, b.sy); ctx.stroke();
+      a = project(transform(M, -1, 0, t), W, H, baseScale, cam.zoom);
+      b = project(transform(M, 1, 0, t), W, H, baseScale, cam.zoom);
+      ctx.beginPath(); ctx.moveTo(a.sx, a.sy); ctx.lineTo(b.sx, b.sy); ctx.stroke();
+    }
+
+    // 2. Axes (X = chunks, Z = dimensions, Y = value [-1..+1])
+    const axes = [
+      { from: [-1, 0, -1], to: [1.08, 0, -1], label: "X: Chunk Index", color: "rgba(255,210,120,0.9)" },
+      { from: [-1, 0, -1], to: [-1, 0, 1.08], label: "Z: Dimension",   color: "rgba(115,205,255,0.9)" },
+      { from: [-1, -0.85, -1], to: [-1, 0.95, -1], label: "Y: Embed Value", color: "rgba(130,240,175,0.9)" },
+    ];
+    axes.forEach(ax => {
+      const p0 = project(transform(M, ...ax.from), W, H, baseScale, cam.zoom);
+      const p1 = project(transform(M, ...ax.to), W, H, baseScale, cam.zoom);
+      ctx.beginPath();
+      ctx.moveTo(p0.sx, p0.sy);
+      ctx.lineTo(p1.sx, p1.sy);
+      ctx.strokeStyle = ax.color;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = ax.color;
+      ctx.font = "bold 11px JetBrains Mono, monospace";
+      ctx.textAlign = p1.sx >= p0.sx ? "left" : "right";
+      ctx.fillText(ax.label, p1.sx + (p1.sx >= p0.sx ? 6 : -6), p1.sy + 4);
+    });
+    ctx.textAlign = "left";
+
+    // 3. Build bars sorted back-to-front by camera-space Z
     const nChunk = rows3d, nDim = dims3d;
-    const barW = 0.8 / nChunk, barD = 0.8 / nDim;
+    const stepX = 1.9 / Math.max(1, nChunk);
+    const stepZ = 1.9 / Math.max(1, nDim);
+    const halfW = stepX * 0.38;
+    const halfD = stepZ * 0.38;
 
-    // Build bars and sort back-to-front for painter's algorithm
     const bars = [];
     for (let ci = 0; ci < nChunk; ci++) {
+      const nx = -0.95 + (ci + 0.5) * stepX;
       for (let di = 0; di < nDim; di++) {
+        const nz = -0.95 + (di + 0.5) * stepZ;
         const v = data3d[ci][di];
-        const nx = (ci / nChunk - 0.5) * 2;
-        const nz = (di / nDim - 0.5) * 2;
-        const ny = v / maxAbs;         // height [-1,1]
-        const pt = transform(M, nx, 0, nz);
-        bars.push({ ci, di, v, nx, nz, ny, sortZ: pt.z });
+        const ny = (v / maxAbs3d) * 0.85;
+        const center = transform(M, nx, ny * 0.5, nz);
+        bars.push({ ci, di, v, nx, nz, ny, sortZ: center.z });
       }
     }
     bars.sort((a, b) => b.sortZ - a.sortZ);
 
-    // Draw axes first
-    const axisLines = [
-      { from:[-1,0,-1], to:[1,0,-1],  label:"X: Chunk Index",  color:"rgba(255,200,100,0.85)" },
-      { from:[-1,0,-1], to:[-1,0,1],  label:"Z: Dimension",    color:"rgba(100,200,255,0.85)" },
-      { from:[-1,0,-1], to:[-1,1,-1], label:"Y: Embed Value",  color:"rgba(100,255,150,0.85)" },
-      { from:[-1,-1,-1],to:[1,-1,-1], label:"",                color:"rgba(255,255,255,0.08)" },
-      { from:[-1,-1,-1],to:[-1,-1,1], label:"",                color:"rgba(255,255,255,0.08)" },
+    // 6 box faces with outward normals and vertex indices
+    // Corners: 0:(x0,y1,z0) 1:(x1,y1,z0) 2:(x1,y1,z1) 3:(x0,y1,z1)
+    //          4:(x0,y0,z0) 5:(x1,y0,z0) 6:(x1,y0,z1) 7:(x0,y0,z1)
+    const facesDef = [
+      { idx: [0, 1, 2, 3], norm: [0, 1, 0],  shade: 1.00 }, // top (+Y)
+      { idx: [4, 7, 6, 5], norm: [0, -1, 0], shade: 0.92 }, // bottom (-Y)
+      { idx: [0, 4, 5, 1], norm: [0, 0, -1], shade: 0.78 }, // front (-Z)
+      { idx: [3, 2, 6, 7], norm: [0, 0, 1],  shade: 0.74 }, // back (+Z)
+      { idx: [0, 3, 7, 4], norm: [-1, 0, 0], shade: 0.62 }, // left (-X)
+      { idx: [1, 5, 6, 2], norm: [1, 0, 0],  shade: 0.66 }, // right (+X)
     ];
 
-    axisLines.forEach(ax => {
-      const [x0,y0,z0] = ax.from, [x1,y1,z1] = ax.to;
-      const p0 = transform(M,x0,y0,z0), p1 = transform(M,x1,y1,z1);
-      const s0 = project(p0,W,H), s1 = project(p1,W,H);
-      ctx.beginPath();
-      ctx.moveTo(s0.sx, s0.sy);
-      ctx.lineTo(s1.sx, s1.sy);
-      ctx.strokeStyle = ax.color;
-      ctx.lineWidth = ax.label ? 1.5 : 0.5;
-      ctx.stroke();
-      if (ax.label) {
-        ctx.fillStyle = ax.color;
-        ctx.font = "bold 12px JetBrains Mono, monospace";
-        ctx.shadowColor = "rgba(0,0,0,0.6)";
-        ctx.shadowBlur = 3;
-        ctx.fillText(ax.label, s1.sx + 6, s1.sy + 4);
-        ctx.shadowBlur = 0;
-      }
-    });
+    const screenBars = [];
+    const hover = WF.matrix.hoverBar;
 
-    // Draw bars
     bars.forEach(bar => {
       const { ci, di, v, nx, nz, ny } = bar;
-      const bw = barW * 1.9, bd = barD * 1.9;
-      const x0 = nx - bw/2, x1 = nx + bw/2;
-      const z0 = nz - bd/2, z1 = nz + bd/2;
-      const yBottom = -0.02, yTop = Math.max(ny, -0.02);
+      if (Math.abs(ny) < 0.015) return;
+      const x0 = nx - halfW, x1 = nx + halfW;
+      const z0 = nz - halfD, z1 = nz + halfD;
+      const y0 = Math.min(0, ny), y1 = Math.max(0, ny);
 
-      // 3 visible faces: top, front, right
-      const tl = transform(M, x0, yTop, z0);
-      const tr = transform(M, x1, yTop, z0);
-      const br_top = transform(M, x1, yTop, z1);
-      const bl_top = transform(M, x0, yTop, z1);
-      const tl_b = transform(M, x0, yBottom, z0);
-      const tr_b = transform(M, x1, yBottom, z0);
-      const br_b = transform(M, x1, yBottom, z1);
-      const bl_b = transform(M, x0, yBottom, z1);
+      const corners = [
+        [x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1],
+        [x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1],
+      ].map(c => project(transform(M, c[0], c[1], c[2]), W, H, baseScale, cam.zoom));
 
-      const col = valToColor(v, maxAbs);
-      const pts = [tl, tr, br_top, bl_top, tl_b, tr_b, br_b, bl_b].map(p => project(p,W,H));
+      const isHover = hover && hover.ci === ci && hover.di === di;
+      const mag = Math.min(1, Math.abs(v) / maxAbs3d);
 
-      function face(indices, brightness) {
+      facesDef.forEach(f => {
+        const tn = transform(M, f.norm[0], f.norm[1], f.norm[2]);
+        if (tn.z >= 0) return; // back-face culled (camera looks along +Z)
         ctx.beginPath();
-        indices.forEach((idx, i) => {
-          i === 0 ? ctx.moveTo(pts[idx].sx, pts[idx].sy) : ctx.lineTo(pts[idx].sx, pts[idx].sy);
+        f.idx.forEach((vi, k) => {
+          if (k === 0) ctx.moveTo(corners[vi].sx, corners[vi].sy);
+          else ctx.lineTo(corners[vi].sx, corners[vi].sy);
         });
         ctx.closePath();
-        // Tint brightness
-        const m = Math.round(brightness * 255);
-        if (v > 0) ctx.fillStyle = `rgba(${m},${Math.round(m*0.18)},${Math.round(m*0.18)},0.9)`;
-        else       ctx.fillStyle = `rgba(${Math.round(m*0.18)},${Math.round(m*0.18)},${m},0.9)`;
+        const lum = f.shade * (0.55 + 0.45 * mag);
+        if (v >= 0) {
+          ctx.fillStyle = `rgba(${Math.round(235 * lum)},${Math.round(78 * lum)},${Math.round(88 * lum)},0.92)`;
+        } else {
+          ctx.fillStyle = `rgba(${Math.round(72 * lum)},${Math.round(142 * lum)},${Math.round(235 * lum)},0.92)`;
+        }
         ctx.fill();
-        ctx.strokeStyle = "rgba(0,0,0,0.25)";
-        ctx.lineWidth = 0.4;
+        ctx.strokeStyle = isHover ? "rgba(255,255,255,0.95)" : "rgba(18,14,10,0.35)";
+        ctx.lineWidth = isHover ? 1.2 : 0.4;
         ctx.stroke();
-      }
+      });
 
-      const absV = Math.abs(v / maxAbs);
-      if (absV > 0.01) {
-        face([0,1,2,3], 0.75 + absV*0.25);  // top
-        face([0,1,5,4], 0.55 + absV*0.2);   // front
-        face([1,2,6,5], 0.40 + absV*0.2);   // right
-      }
+      const tipPt = project(transform(M, nx, ny * 0.75, nz), W, H, baseScale, cam.zoom);
+      screenBars.push({ ci, di, v, sx: tipPt.sx, sy: tipPt.sy });
     });
 
-    // Tick labels on X axis
-    ctx.fillStyle = "rgba(255,230,180,0.6)";
-    ctx.font = "9px JetBrains Mono, monospace";
-    for (let ci = 0; ci < nChunk; ci += Math.max(1, Math.floor(nChunk/8))) {
-      const nx2 = (ci / nChunk - 0.5) * 2;
-      const p = transform(M, nx2, -0.05, -1);
-      const s = project(p, W, H);
-      ctx.fillText(ci, s.sx - 5, s.sy + 12);
+    WF.matrix.bars3d = screenBars;
+
+    // 4. Axis tick labels
+    ctx.fillStyle = "rgba(255,230,180,0.7)";
+    ctx.font = "9.5px JetBrains Mono, monospace";
+    const xStep = Math.max(1, Math.floor(nChunk / 6));
+    for (let ci = 0; ci < nChunk; ci += xStep) {
+      const nx = -0.95 + (ci + 0.5) * stepX;
+      const s = project(transform(M, nx, -0.06, -1.04), W, H, baseScale, cam.zoom);
+      ctx.fillText(String(ci), s.sx - 6, s.sy + 10);
     }
-    // Tick labels on Z axis
-    ctx.fillStyle = "rgba(100,200,255,0.6)";
-    for (let di = 0; di < nDim; di += Math.max(1, Math.floor(nDim/8))) {
-      const nz2 = (di / nDim - 0.5) * 2;
-      const p = transform(M, -1, -0.05, nz2);
-      const s = project(p, W, H);
-      ctx.fillText(di, s.sx - 14, s.sy);
+    ctx.fillStyle = "rgba(115,205,255,0.7)";
+    const zStep = Math.max(1, Math.floor(nDim / 6));
+    for (let di = 0; di < nDim; di += zStep) {
+      const nz = -0.95 + (di + 0.5) * stepZ;
+      const s = project(transform(M, -1.05, -0.06, nz), W, H, baseScale, cam.zoom);
+      ctx.fillText(String(di), s.sx - 12, s.sy + 4);
     }
   }
 
-  // Initial draw
-  draw();
+  WF.matrix.draw3d = draw3D;
+  WF.matrix.draw2d = draw2D;
 
-  // Mouse interaction
-  canvas3d.addEventListener("mousedown", e => {
-    cam.dragging = true;
-    cam.lastX = e.clientX;
-    cam.lastY = e.clientY;
-    canvas3d.style.cursor = "grabbing";
-    e.preventDefault();
-  });
-  document.addEventListener("mousemove", e => {
-    if (!cam.dragging) return;
-    const dx = e.clientX - cam.lastX;
-    const dy = e.clientY - cam.lastY;
-    cam.rotY += dx * 0.01;
-    cam.rotX += dy * 0.01;
-    cam.rotX = Math.max(-Math.PI/2, Math.min(Math.PI/2, cam.rotX));
-    cam.lastX = e.clientX;
-    cam.lastY = e.clientY;
-    draw();
-  });
-  document.addEventListener("mouseup", () => {
-    if (cam.dragging) { cam.dragging = false; canvas3d.style.cursor = "grab"; }
-  });
-  canvas3d.addEventListener("wheel", e => {
-    e.preventDefault();
-    cam.zoom = Math.max(0.3, Math.min(3.0, cam.zoom * (1 - e.deltaY * 0.001)));
-    draw();
-  }, { passive: false });
+  if (!WF.matrix.listenersAttached) {
+    WF.matrix.listenersAttached = true;
 
-  // Touch support
-  let lastTouchDist = 0;
-  canvas3d.addEventListener("touchstart", e => {
-    if (e.touches.length === 1) { cam.dragging = true; cam.lastX = e.touches[0].clientX; cam.lastY = e.touches[0].clientY; }
-    if (e.touches.length === 2) { lastTouchDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY); }
-    e.preventDefault();
-  }, { passive: false });
-  canvas3d.addEventListener("touchmove", e => {
-    if (e.touches.length === 1 && cam.dragging) {
-      cam.rotY += (e.touches[0].clientX - cam.lastX) * 0.012;
-      cam.rotX += (e.touches[0].clientY - cam.lastY) * 0.012;
-      cam.rotX = Math.max(-Math.PI/2, Math.min(Math.PI/2, cam.rotX));
-      cam.lastX = e.touches[0].clientX; cam.lastY = e.touches[0].clientY;
-      draw();
+    const canvas3d = document.getElementById("wfMatrix3dCanvas");
+    const canvas2d = document.getElementById("wfMatrixCanvas");
+
+    if (canvas3d) {
+      canvas3d.addEventListener("mousedown", e => {
+        WF.matrix.cam.dragging = true;
+        WF.matrix.cam.moved = false;
+        WF.matrix.cam.lastX = e.clientX;
+        WF.matrix.cam.lastY = e.clientY;
+        canvas3d.style.cursor = "grabbing";
+        e.preventDefault();
+      });
+
+      document.addEventListener("mousemove", e => {
+        const cam = WF.matrix.cam;
+        if (!cam.dragging) return;
+        const dx = e.clientX - cam.lastX;
+        const dy = e.clientY - cam.lastY;
+        if (Math.abs(dx) > 2 || Math.abs(dy) > 2) cam.moved = true;
+        cam.rotY += dx * 0.009;
+        cam.rotX = Math.max(-Math.PI / 2.2, Math.min(Math.PI / 2.2, cam.rotX + dy * 0.009));
+        cam.lastX = e.clientX;
+        cam.lastY = e.clientY;
+        WF.matrix.draw3d?.();
+      });
+
+      document.addEventListener("mouseup", () => {
+        if (WF.matrix.cam.dragging) {
+          WF.matrix.cam.dragging = false;
+          canvas3d.style.cursor = "grab";
+        }
+      });
+
+      canvas3d.addEventListener("wheel", e => {
+        e.preventDefault();
+        const cam = WF.matrix.cam;
+        cam.zoom = Math.max(0.45, Math.min(2.6, cam.zoom * (1 - e.deltaY * 0.001)));
+        WF.matrix.draw3d?.();
+      }, { passive: false });
+
+      canvas3d.addEventListener("mousemove", e => {
+        if (WF.matrix.cam.dragging) return;
+        const rect = canvas3d.getBoundingClientRect();
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
+        let best = null, bestDist = 144;
+        for (const b of WF.matrix.bars3d) {
+          const d2 = (b.sx - mx) ** 2 + (b.sy - my) ** 2;
+          if (d2 < bestDist) { bestDist = d2; best = b; }
+        }
+        const prev = WF.matrix.hoverBar;
+        if ((prev?.ci !== best?.ci) || (prev?.di !== best?.di)) {
+          WF.matrix.hoverBar = best;
+          WF.matrix.draw3d?.();
+        }
+        const tip = document.getElementById("wfMatrix3dTip");
+        if (tip) {
+          if (best) {
+            const meta = WF.embedding.metadata?.[best.ci];
+            const src = meta ? `${meta.source} #${meta.chunk_index}` : `chunk ${best.ci}`;
+            tip.style.display = "block";
+            tip.style.left = Math.min(rect.width - 240, Math.max(8, mx + 14)) + "px";
+            tip.style.top = Math.max(8, my - 30) + "px";
+            tip.textContent = `${src} | dim ${best.di} = ${best.v >= 0 ? "+" : ""}${best.v.toFixed(4)}`;
+          } else {
+            tip.style.display = "none";
+          }
+        }
+      });
+
+      canvas3d.addEventListener("mouseleave", () => {
+        WF.matrix.hoverBar = null;
+        const tip = document.getElementById("wfMatrix3dTip");
+        if (tip) tip.style.display = "none";
+        WF.matrix.draw3d?.();
+      });
+
+      canvas3d.addEventListener("click", () => {
+        if (WF.matrix.cam.moved) return;
+        if (WF.matrix.hoverBar) _showMatrixChunk(WF.matrix.hoverBar.ci);
+      });
     }
-    if (e.touches.length === 2) {
-      const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
-      cam.zoom = Math.max(0.3, Math.min(3.0, cam.zoom * (d / lastTouchDist)));
-      lastTouchDist = d; draw();
+
+    if (canvas2d) {
+      const tooltip2 = document.getElementById("wfMatrixTooltip");
+      canvas2d.addEventListener("mousemove", e => {
+        const g = WF.matrix._2dGeo;
+        if (!g || !tooltip2) return;
+        const rect = canvas2d.getBoundingClientRect();
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
+        const ci = Math.floor((mx - g.padL) / g.cellW);
+        const ri = Math.floor((my - g.padT) / g.cellH);
+        const vecs2 = WF.embedding.vectors || [];
+        if (ri >= 0 && ri < g.rows2d && ci >= 0 && ci < g.cols2d && vecs2[ri]) {
+          const meta = WF.embedding.metadata?.[ri];
+          const src = meta ? `${meta.source} #${meta.chunk_index}` : `row ${ri}`;
+          tooltip2.style.display = "block";
+          tooltip2.style.left = (e.clientX + 12) + "px";
+          tooltip2.style.top = (e.clientY - 32) + "px";
+          tooltip2.textContent = `${src} | dim ${ci} = ${vecs2[ri][ci].toFixed(4)}`;
+        } else {
+          tooltip2.style.display = "none";
+        }
+      });
+      canvas2d.addEventListener("mouseleave", () => {
+        if (tooltip2) tooltip2.style.display = "none";
+      });
+      canvas2d.addEventListener("click", e => {
+        const g = WF.matrix._2dGeo;
+        if (!g) return;
+        const rect = canvas2d.getBoundingClientRect();
+        const my = e.clientY - rect.top;
+        const ri = Math.floor((my - g.padT) / g.cellH);
+        if (ri >= 0 && ri < g.rows2d) _showMatrixChunk(ri);
+      });
     }
-    e.preventDefault();
-  }, { passive: false });
-  canvas3d.addEventListener("touchend", () => { cam.dragging = false; });
 
-  // Hover tooltip for 3D
-  canvas3d.addEventListener("mousemove", e => {
-    // We can't easily reverse-project to find exact bar; show generic tip
-    const tip = document.getElementById("wfMatrix3dTip");
-    if (tip) {
-      tip.style.display = "block";
-      tip.style.left = (e.offsetX + 12) + "px";
-      tip.style.top = (e.offsetY - 24) + "px";
-      tip.textContent = `Rotate: drag  |  Zoom: scroll`;
-    }
-  });
-  canvas3d.addEventListener("mouseleave", () => {
-    const tip = document.getElementById("wfMatrix3dTip");
-    if (tip) tip.style.display = "none";
-  });
+    document.getElementById("wfMatrix2dBtn")?.addEventListener("click", () => {
+      WF.matrix.view = "2d";
+      document.getElementById("wfMatrix3dPane").style.display = "none";
+      document.getElementById("wfMatrix2dPane").style.display = "block";
+      document.getElementById("wfMatrix2dBtn").classList.add("active");
+      document.getElementById("wfMatrix3dBtn").classList.remove("active");
+      WF.matrix.draw2d?.();
+    });
+    document.getElementById("wfMatrix3dBtn")?.addEventListener("click", () => {
+      WF.matrix.view = "3d";
+      document.getElementById("wfMatrix2dPane").style.display = "none";
+      document.getElementById("wfMatrix3dPane").style.display = "block";
+      document.getElementById("wfMatrix3dBtn").classList.add("active");
+      document.getElementById("wfMatrix2dBtn").classList.remove("active");
+      WF.matrix.draw3d?.();
+    });
+    document.getElementById("wfMatrixResetBtn")?.addEventListener("click", () => {
+      WF.matrix.cam.rotX = 0.42;
+      WF.matrix.cam.rotY = -0.62;
+      WF.matrix.cam.zoom = 1.0;
+      WF.matrix.draw3d?.();
+    });
+  }
 
-  // 2D/3D toggle buttons
-  document.getElementById("wfMatrix2dBtn")?.addEventListener("click", () => {
-    document.getElementById("wfMatrix3dPane").style.display = "none";
-    document.getElementById("wfMatrix2dPane").style.display = "block";
-    document.getElementById("wfMatrix2dBtn").classList.add("active");
-    document.getElementById("wfMatrix3dBtn").classList.remove("active");
-  });
-  document.getElementById("wfMatrix3dBtn")?.addEventListener("click", () => {
-    document.getElementById("wfMatrix2dPane").style.display = "none";
-    document.getElementById("wfMatrix3dPane").style.display = "block";
-    document.getElementById("wfMatrix3dBtn").classList.add("active");
-    document.getElementById("wfMatrix2dBtn").classList.remove("active");
-    draw(); // redraw in case canvas was resized
-  });
+  if (WF.matrix.view === "2d") draw2D();
+  else draw3D();
 
-  wfLog("info", `Matrix 3D ready: ${rows3d} chunks x ${dims3d} dims`);
+  wfLog("info", `Matrix ready: ${rows3d} chunks x ${dims3d} dims (maxAbs=${maxAbs3d.toFixed(3)})`);
 }
 
-// -E (Vector Space) --
+// -F (Vector Space) --
+function setupVectorSpaceModule() {
+  if (WF.scatter.listenersAttached) return;
+  const canvas = document.getElementById("wfScatterCanvas");
+  if (!canvas) return;
+  WF.scatter.listenersAttached = true;
+
+  canvas.addEventListener("wheel", e => {
+    e.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    const oldZoom = WF.scatter.zoom;
+    const newZoom = Math.max(0.5, Math.min(8, oldZoom * (1 - e.deltaY * 0.0012)));
+    const cx = rect.width * 0.5;
+    const cy = rect.height * 0.5;
+    const factor = newZoom / oldZoom;
+    WF.scatter.panX = (mx - cx) - (mx - cx - WF.scatter.panX) * factor;
+    WF.scatter.panY = (my - cy) - (my - cy - WF.scatter.panY) * factor;
+    WF.scatter.zoom = newZoom;
+    renderScatter();
+  }, { passive: false });
+
+  canvas.addEventListener("mousedown", e => {
+    WF.scatter.dragging = true;
+    WF.scatter.moved = false;
+    WF.scatter.lastX = e.clientX;
+    WF.scatter.lastY = e.clientY;
+    canvas.style.cursor = "grabbing";
+  });
+
+  document.addEventListener("mousemove", e => {
+    if (!WF.scatter.dragging) return;
+    const dx = e.clientX - WF.scatter.lastX;
+    const dy = e.clientY - WF.scatter.lastY;
+    if (Math.abs(dx) > 2 || Math.abs(dy) > 2) WF.scatter.moved = true;
+    WF.scatter.panX += dx;
+    WF.scatter.panY += dy;
+    WF.scatter.lastX = e.clientX;
+    WF.scatter.lastY = e.clientY;
+    renderScatter();
+  });
+
+  document.addEventListener("mouseup", () => {
+    if (WF.scatter.dragging) {
+      WF.scatter.dragging = false;
+      canvas.style.cursor = "crosshair";
+    }
+  });
+
+  canvas.addEventListener("mousemove", e => {
+    if (WF.scatter.dragging) return;
+    const rect = canvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    let best = -1, bestDist = 144;
+    for (const sp of WF.scatter.screenPts) {
+      const d2 = (sp.sx - mx) ** 2 + (sp.sy - my) ** 2;
+      if (d2 < bestDist) { bestDist = d2; best = sp.idx; }
+    }
+    if (best !== WF.scatter.hoverIdx) {
+      WF.scatter.hoverIdx = best;
+      renderScatter();
+    }
+    const tip = document.getElementById("wfScatterTip");
+    if (tip) {
+      if (best >= 0) {
+        const pt = WF.projection.points[best];
+        tip.style.display = "block";
+        tip.style.left = Math.min(rect.width - 260, Math.max(8, mx + 14)) + "px";
+        tip.style.top = Math.max(8, my - 42) + "px";
+        tip.innerHTML = `<strong>${escapeHtmlWF(pt.source)}</strong> · #${pt.chunk_index} <span style="opacity:0.7">(${pt.x.toFixed(2)}, ${pt.y.toFixed(2)})</span>` +
+          (pt.preview ? `<div style="margin-top:3px;opacity:0.85;white-space:normal;max-width:240px">${escapeHtmlWF(pt.preview.slice(0, 95))}${pt.preview.length > 95 ? "…" : ""}</div>` : "");
+      } else {
+        tip.style.display = "none";
+      }
+    }
+  });
+
+  canvas.addEventListener("mouseleave", () => {
+    WF.scatter.hoverIdx = -1;
+    const tip = document.getElementById("wfScatterTip");
+    if (tip) tip.style.display = "none";
+    renderScatter();
+  });
+
+  canvas.addEventListener("click", () => {
+    if (WF.scatter.moved) return;
+    if (WF.scatter.hoverIdx >= 0) {
+      WF.scatter.selectedIdx = WF.scatter.hoverIdx;
+      renderScatter();
+      _renderSelectedScatterPoint();
+    }
+  });
+
+  canvas.addEventListener("dblclick", () => {
+    WF.scatter.zoom = 1;
+    WF.scatter.panX = 0;
+    WF.scatter.panY = 0;
+    renderScatter();
+  });
+
+  document.getElementById("wfScatterResetBtn")?.addEventListener("click", () => {
+    WF.scatter.zoom = 1;
+    WF.scatter.panX = 0;
+    WF.scatter.panY = 0;
+    WF.scatter.selectedIdx = -1;
+    const card = document.getElementById("wfScatterDetailCard");
+    if (card) card.style.display = "none";
+    renderScatter();
+  });
+
+  document.getElementById("wfScatterShowAllBtn")?.addEventListener("click", () => {
+    WF.scatter.hiddenFiles.clear();
+    renderScatter();
+  });
+}
+
+function _getNearestNeighbors(pts, idx, k = 3) {
+  const target = pts[idx];
+  if (!target) return [];
+  return pts
+    .map((p, i) => ({
+      idx: i,
+      pt: p,
+      dist: Math.hypot(p.x - target.x, p.y - target.y),
+    }))
+    .filter(item => item.idx !== idx && !WF.scatter.hiddenFiles.has(item.pt.source))
+    .sort((a, b) => a.dist - b.dist)
+    .slice(0, k);
+}
+
+function _renderSelectedScatterPoint() {
+  const card = document.getElementById("wfScatterDetailCard");
+  const title = document.getElementById("wfScatterDetailTitle");
+  const body = document.getElementById("wfScatterDetailBody");
+  const pts = WF.projection.points || [];
+  const idx = WF.scatter.selectedIdx;
+  if (!card || !body || idx < 0 || !pts[idx]) return;
+  const pt = pts[idx];
+  const neighbors = _getNearestNeighbors(pts, idx, 3);
+  card.style.display = "block";
+  if (title) {
+    title.textContent = `Selected: ${pt.source} — chunk #${pt.chunk_index} (PC1=${pt.x.toFixed(3)}, PC2=${pt.y.toFixed(3)})`;
+  }
+  const nbHtml = neighbors.map(n =>
+    `<div style="font-size:11px;color:var(--text-secondary);margin-top:4px">` +
+    `<span class="mono" style="color:var(--accent-burgundy)">dist ${n.dist.toFixed(3)}</span> · ` +
+    `<strong>${escapeHtmlWF(n.pt.source)} #${n.pt.chunk_index}</strong>: ${escapeHtmlWF((n.pt.preview || "").slice(0, 90))}` +
+    `</div>`
+  ).join("");
+  body.innerHTML =
+    `<div class="wf-text-preview" style="margin-bottom:8px">${escapeHtmlWF(pt.preview || "(No preview text)")}</div>` +
+    `<div style="font-size:11px;font-weight:600;color:var(--text-muted)">Nearest neighbors in 2D PCA space:</div>` +
+    nbHtml;
+}
+
 async function activateVectorSpace() {
   await loadProjection();
+  setupVectorSpaceModule();
   const canvas = document.getElementById("wfScatterCanvas");
   if (!canvas) return;
   renderScatter();
@@ -1774,62 +2100,198 @@ function renderScatter() {
   const canvas = document.getElementById("wfScatterCanvas");
   if (!canvas) return;
   const pts = WF.projection.points || [];
-  const W = canvas.clientWidth || 600;
-  const H = 400;
-  canvas.width = W; canvas.height = H;
-  const ctx = canvas.getContext("2d");
+  const wrap = canvas.parentElement;
+  const W = wrap?.clientWidth || canvas.clientWidth || 740;
+  const H = 420;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(W * dpr);
+  canvas.height = Math.round(H * dpr);
+  canvas.style.height = H + "px";
 
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = "#FAF7F0";
+  ctx.fillRect(0, 0, W, H);
+
+  const statsEl = document.getElementById("wfScatterStats");
   if (pts.length === 0) {
+    if (statsEl) statsEl.textContent = "0 points";
     ctx.fillStyle = "#6E6560";
     ctx.font = "13px Inter, sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText("No projection data available.", W/2, H/2 - 10);
-    ctx.fillText("Index documents first, then reopen this module.", W/2, H/2 + 10);
+    ctx.fillText("No projection data available.", W / 2, H / 2 - 10);
+    ctx.fillText("Index documents first, then reopen this module.", W / 2, H / 2 + 10);
     return;
   }
 
-  wfLog("info", `Scatter plot: ${pts.length} points`);
+  const varExp = WF.projection.varianceExplained || [0, 0];
+  const files = [...new Set(pts.map(p => p.source))].sort();
+  if (statsEl) {
+    const varSum = (varExp[0] + varExp[1]).toFixed(1);
+    statsEl.textContent = `${pts.length} sampled chunks · ${files.length} docs${varExp[0] > 0 ? ` · ${varSum}% variance` : ""}`;
+  }
 
-  // Gather unique files for coloring
-  const files = [...new Set(pts.map(p => p.source))];
   const colorMap = {};
-  files.forEach((f,i) => colorMap[f] = FILE_COLORS[i % FILE_COLORS.length]);
+  const counts = {};
+  files.forEach((f, i) => {
+    colorMap[f] = FILE_COLORS[i % FILE_COLORS.length];
+    counts[f] = 0;
+  });
+  pts.forEach(p => { counts[p.source] = (counts[p.source] || 0) + 1; });
 
-  // Build legend
+  // Build legend — keep hidden files visible as dimmed so they can be toggled back on!
   const legend = document.getElementById("wfScatterLegend");
   if (legend) {
     legend.innerHTML = "";
     files.forEach(f => {
-      if (WF.scatter.hiddenFiles.has(f)) return;
-      const item = document.createElement("div");
-      item.className = "wf-legend-item";
-      item.innerHTML = `<span class="wf-legend-dot" style="background:${colorMap[f]}"></span>${f.length > 20 ? f.slice(-20) : f}`;
+      const hidden = WF.scatter.hiddenFiles.has(f);
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "wf-legend-item" + (hidden ? " dimmed" : "");
+      item.title = `${f} (${counts[f]} sampled chunks) — click to ${hidden ? "show" : "hide"}`;
+      const shortName = f.length > 26 ? "…" + f.slice(-24) : f;
+      item.innerHTML = `<span class="wf-legend-dot" style="background:${colorMap[f]}"></span><span>${escapeHtmlWF(shortName)}</span><span class="mono" style="opacity:0.65">(${counts[f]})</span>`;
       item.addEventListener("click", () => {
-        WF.scatter.hiddenFiles.has(f) ? WF.scatter.hiddenFiles.delete(f) : WF.scatter.hiddenFiles.add(f);
+        if (WF.scatter.hiddenFiles.has(f)) WF.scatter.hiddenFiles.delete(f);
+        else WF.scatter.hiddenFiles.add(f);
         renderScatter();
       });
       legend.appendChild(item);
     });
   }
 
-  // Scale
-  const xs = pts.map(p=>p.x), ys = pts.map(p=>p.y);
-  const minX=Math.min(...xs), maxX=Math.max(...xs), minY=Math.min(...ys), maxY=Math.max(...ys);
-  const pad = 24;
-  const scaleX = p => pad + (p - minX) / (maxX - minX + 1e-9) * (W - pad*2);
-  const scaleY = p => pad + (p - minY) / (maxY - minY + 1e-9) * (H - pad*2);
+  // Coordinate mapping with zoom & pan
+  const padL = 52, padR = 20, padT = 18, padB = 38;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const cx = padL + plotW * 0.5;
+  const cy = padT + plotH * 0.5;
 
-  ctx.clearRect(0, 0, W, H);
-
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   pts.forEach(p => {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  });
+  const spanX = Math.max(1e-6, maxX - minX);
+  const spanY = Math.max(1e-6, maxY - minY);
+  minX -= spanX * 0.08; maxX += spanX * 0.08;
+  minY -= spanY * 0.08; maxY += spanY * 0.08;
+
+  const zoom = WF.scatter.zoom;
+  const panX = WF.scatter.panX;
+  const panY = WF.scatter.panY;
+  const toSX = x => cx + (((x - minX) / (maxX - minX)) - 0.5) * plotW * zoom + panX;
+  const toSY = y => cy + (0.5 - ((y - minY) / (maxY - minY))) * plotH * zoom + panY;
+
+  // Plot clip region
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(padL, padT, plotW, plotH);
+  ctx.clip();
+
+  // Gridlines
+  ctx.strokeStyle = "rgba(48,37,31,0.07)";
+  ctx.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const gx = padL + (plotW * i) / 4;
+    const gy = padT + (plotH * i) / 4;
+    ctx.beginPath(); ctx.moveTo(gx, padT); ctx.lineTo(gx, padT + plotH); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + plotW, gy); ctx.stroke();
+  }
+
+  // Zero origin lines (PC1 = 0, PC2 = 0)
+  const ox = toSX(0), oy = toSY(0);
+  ctx.save();
+  ctx.setLineDash([4, 4]);
+  ctx.strokeStyle = "rgba(100,31,50,0.22)";
+  if (ox >= padL && ox <= padL + plotW) {
+    ctx.beginPath(); ctx.moveTo(ox, padT); ctx.lineTo(ox, padT + plotH); ctx.stroke();
+  }
+  if (oy >= padT && oy <= padT + plotH) {
+    ctx.beginPath(); ctx.moveTo(padL, oy); ctx.lineTo(padL + plotW, oy); ctx.stroke();
+  }
+  ctx.restore();
+
+  // Nearest-neighbor connector lines when a point is selected
+  const selIdx = WF.scatter.selectedIdx;
+  if (selIdx >= 0 && pts[selIdx] && !WF.scatter.hiddenFiles.has(pts[selIdx].source)) {
+    const sx0 = toSX(pts[selIdx].x), sy0 = toSY(pts[selIdx].y);
+    const nbs = _getNearestNeighbors(pts, selIdx, 3);
+    ctx.save();
+    ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = "#641F32";
+    ctx.lineWidth = 1.25;
+    nbs.forEach(nb => {
+      ctx.beginPath();
+      ctx.moveTo(sx0, sy0);
+      ctx.lineTo(toSX(nb.pt.x), toSY(nb.pt.y));
+      ctx.stroke();
+    });
+    ctx.restore();
+  }
+
+  // Draw points
+  const screenPts = [];
+  pts.forEach((p, idx) => {
     if (WF.scatter.hiddenFiles.has(p.source)) return;
+    const sx = toSX(p.x);
+    const sy = toSY(p.y);
+    screenPts.push({ idx, sx, sy });
+    if (sx < padL - 10 || sx > padL + plotW + 10 || sy < padT - 10 || sy > padT + plotH + 10) return;
+
+    const isSel = idx === selIdx;
+    const isHover = idx === WF.scatter.hoverIdx;
+    const r = isSel ? 7 : isHover ? 6.5 : 4.5;
+
     ctx.beginPath();
-    ctx.arc(scaleX(p.x), scaleY(p.y), 4, 0, Math.PI*2);
+    ctx.arc(sx, sy, r, 0, Math.PI * 2);
     ctx.fillStyle = colorMap[p.source] || "#888";
-    ctx.globalAlpha = 0.7;
+    ctx.globalAlpha = isSel || isHover ? 1.0 : 0.78;
     ctx.fill();
     ctx.globalAlpha = 1;
+    ctx.strokeStyle = isSel ? "#30251F" : isHover ? "#30251F" : "rgba(250,247,240,0.85)";
+    ctx.lineWidth = isSel ? 2 : isHover ? 1.5 : 0.9;
+    ctx.stroke();
   });
+  WF.scatter.screenPts = screenPts;
+  ctx.restore();
+
+  // Plot border
+  ctx.strokeStyle = "#D8CBBB";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(padL, padT, plotW, plotH);
+
+  // Axis ticks & titles
+  const fromSX = sx => minX + ((sx - cx - panX) / (plotW * zoom) + 0.5) * (maxX - minX);
+  const fromSY = sy => minY + (0.5 - (sy - cy - panY) / (plotH * zoom)) * (maxY - minY);
+
+  ctx.fillStyle = "#82766B";
+  ctx.font = "10px JetBrains Mono, monospace";
+  ctx.textAlign = "center";
+  for (let i = 0; i <= 4; i++) {
+    const gx = padL + (plotW * i) / 4;
+    ctx.fillText(fromSX(gx).toFixed(2), gx, padT + plotH + 14);
+  }
+  ctx.textAlign = "right";
+  for (let i = 0; i <= 4; i++) {
+    const gy = padT + (plotH * i) / 4;
+    ctx.fillText(fromSY(gy).toFixed(2), padL - 6, gy + 3);
+  }
+
+  ctx.fillStyle = "#30251F";
+  ctx.font = "600 11px Inter, sans-serif";
+  ctx.textAlign = "center";
+  const pc1Lbl = varExp[0] > 0 ? `PC1 (${varExp[0]}% variance)` : "PC1";
+  const pc2Lbl = varExp[1] > 0 ? `PC2 (${varExp[1]}% variance)` : "PC2";
+  ctx.fillText(pc1Lbl, padL + plotW / 2, H - 6);
+
+  ctx.save();
+  ctx.translate(13, padT + plotH / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.fillText(pc2Lbl, 0, 0);
+  ctx.restore();
 }
 
 // -F --
@@ -2275,30 +2737,7 @@ function showWaterfall(timings, totalMs) {
   });
 }
 
-// -Vector Space module HTML (needs canvas) --
-// We build it here rather than inline because we reference IDs
-function buildModuleE_Extra() {
-  // Already in the HTML via buildModuleE() but we need to wire the scatter canvas
-  setTimeout(() => {
-    const canvas = document.getElementById("wfScatterCanvas");
-    if (!canvas) return;
-    // Pan/zoom
-    canvas.addEventListener("wheel", e => {
-      e.preventDefault();
-      WF.scatter.zoom = Math.max(0.5, Math.min(5, WF.scatter.zoom * (1 - e.deltaY * 0.001)));
-      renderScatter();
-    }, { passive: false });
-    canvas.addEventListener("mousedown", e => { WF.scatter.dragging = true; WF.scatter.lastX = e.clientX; WF.scatter.lastY = e.clientY; });
-    canvas.addEventListener("mousemove", e => {
-      if (!WF.scatter.dragging) return;
-      WF.scatter.panX += e.clientX - WF.scatter.lastX;
-      WF.scatter.panY += e.clientY - WF.scatter.lastY;
-      WF.scatter.lastX = e.clientX; WF.scatter.lastY = e.clientY;
-      renderScatter();
-    });
-    canvas.addEventListener("mouseup", () => { WF.scatter.dragging = false; });
-  }, 200);
-}
+// Vector Space interactions are wired directly by setupVectorSpaceModule().
 
 // ===========================================================
 // 8. Tooltips
@@ -2457,22 +2896,31 @@ function setupDragResize() {
   });
 }
 
-// Vector Space module also needs its HTML container for the scatter canvas
-// Add it inline since buildModuleE only has the matrix canvas
 function buildModuleE() {
-  return moduleShell("vector", "E", "Vector Space Explorer",
-    `A <span data-wf-tip="pca">2D projection</span> of chunk embeddings, coloured by source file. Points that are close together have similar meaning. <span data-wf-tip="l2-distance">L2 distance</span> determines retrieval order.`,
+  return moduleShell("vector", "F", "Vector Space Explorer",
+    `A <span data-wf-tip="pca">2D PCA projection</span> of balanced chunk embeddings across all documents. Hover any point to preview its text, click to inspect its nearest neighbors, scroll to zoom, and drag to pan.`,
     `<div class="wf-card">
-      <div class="wf-card-title">Scatter plot (scroll to zoom, drag to pan)</div>
-      <div class="wf-scatter-wrap">
-        <canvas id="wfScatterCanvas" height="400" style="width:100%;display:block"></canvas>
+      <div class="wf-card-title" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <span>2D PCA Scatter <span class="mono" id="wfScatterStats" style="color:var(--text-muted);font-size:11px">loading...</span></span>
+        <div class="wf-view-toggle" style="margin-bottom:0">
+          <button class="wf-view-btn" id="wfScatterShowAllBtn" title="Show all document groups">Show All</button>
+          <button class="wf-view-btn" id="wfScatterResetBtn" title="Reset zoom and pan">Reset View</button>
+        </div>
+      </div>
+      <div class="wf-scatter-wrap" style="margin-top:10px">
+        <canvas id="wfScatterCanvas" height="420" style="width:100%;height:420px;display:block"></canvas>
+        <div class="wf-canvas-tooltip" id="wfScatterTip" style="display:none;z-index:10"></div>
       </div>
     </div>
     <div class="wf-card">
-      <div class="wf-card-title">Legend - click to filter</div>
+      <div class="wf-card-title">Document Legend — click a file to toggle visibility</div>
       <div class="wf-legend-wrap" id="wfScatterLegend"></div>
+    </div>
+    <div class="wf-card" id="wfScatterDetailCard" style="display:none">
+      <div class="wf-card-title" id="wfScatterDetailTitle">Selected Chunk</div>
+      <div id="wfScatterDetailBody"></div>
     </div>`,
-    `Projection computed server-side via <code>/api/workflow/projection</code> (PCA on sampled embeddings). Rendered on <code>&lt;canvas&gt;</code> for performance.`
+    `Projection computed server-side via <code>/api/workflow/projection</code> (deflated PCA on balanced document samples) with <span data-wf-tip="l2-distance">L2 distance</span> neighborhood exploration.`
   );
 }
 

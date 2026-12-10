@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shlex
 import sys
 from dataclasses import dataclass, field
@@ -10,6 +11,19 @@ from typing import Any
 
 from agentscope.mcp import HttpMCPConfig, MCPClient, StdioMCPConfig
 from agentscope.tool import ToolBase, Toolkit
+
+
+def _split_command_args(raw_args: str | None) -> list[str]:
+    """Split CLI argument strings while preserving Windows path backslashes."""
+    if not raw_args:
+        return []
+    parts = shlex.split(raw_args, posix=(os.name != "nt"))
+    if os.name == "nt":
+        return [
+            p[1:-1] if len(p) >= 2 and p[0] == p[-1] and p[0] in {"'", '"'} else p
+            for p in parts
+        ]
+    return parts
 
 
 @dataclass(frozen=True)
@@ -39,7 +53,7 @@ class MCPServerConfig:
             return cls(name="external-http-mcp", url=server_url)
 
         if server_command:
-            parsed_args = shlex.split(server_args) if server_args else []
+            parsed_args = _split_command_args(server_args)
             return cls(
                 name="external-stdio-mcp",
                 command=server_command,

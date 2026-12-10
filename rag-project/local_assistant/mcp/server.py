@@ -10,6 +10,7 @@ import time
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
+from dotenv import load_dotenv
 from mcp.server.mcpserver import MCPServer
 
 from local_assistant.logging_config import setup_logging
@@ -17,8 +18,13 @@ from local_assistant.rag.loader import SUPPORTED_EXTENSIONS, read_document_text
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_DOCS_DIR = Path(__file__).resolve().parents[2] / "docs"
-DOCS_DIR = Path(os.getenv("DOCS_DIR", str(DEFAULT_DOCS_DIR))).resolve()
+BASE_DIR = Path(__file__).resolve().parents[2]
+_ENV_PATH = BASE_DIR / ".env"
+if _ENV_PATH.exists():
+    load_dotenv(dotenv_path=_ENV_PATH)
+
+_raw_docs_dir = Path(os.getenv("DOCS_DIR", "docs").strip() or "docs")
+DOCS_DIR = _raw_docs_dir if _raw_docs_dir.is_absolute() else (BASE_DIR / _raw_docs_dir).resolve()
 
 _BINARY_OPS = {
     ast.Add: operator.add,
@@ -77,7 +83,7 @@ def read_doc(filename: str) -> str:
     t0 = time.perf_counter()
     logger.debug("MCP tool=read_doc args filename=%r", filename)
     target = (DOCS_DIR / filename).resolve()
-    if DOCS_DIR not in target.parents and target != DOCS_DIR:
+    if DOCS_DIR not in target.parents:
         logger.warning("MCP tool=read_doc rejected path-traversal attempt: %r", filename)
         raise ValueError("Access denied: path escapes the docs directory.")
     if not target.is_file():

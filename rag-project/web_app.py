@@ -12,6 +12,7 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import json
 
@@ -23,7 +24,6 @@ from agentscope.permission._types import PermissionMode
 from agentscope.state import AgentState
 from agentscope.tool import FunctionTool, Toolkit
 from starlette.applications import Starlette
-from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, StreamingResponse
 from starlette.routing import Mount, Route
@@ -139,8 +139,13 @@ async def lifespan(app: Starlette):
     rag_tool = build_rag_tool(runtime.rag, default_top_k=config.top_k)
     # Avoid self-connect deadlock if MCP_SERVER_URL points to this same server (:8000/mcp).
     ext_url = config.mcp_server_url
-    if ext_url and ("127.0.0.1:8000" in ext_url or "localhost:8000" in ext_url):
-        ext_url = None
+    if ext_url:
+        parsed_mcp_url = urlparse(ext_url)
+        if (
+            parsed_mcp_url.hostname in {"127.0.0.1", "localhost", "0.0.0", "0.0.0.0", "::1"}
+            and (parsed_mcp_url.port or 80) == 8000
+        ):
+            ext_url = None
     mcp_cfg = MCPServerConfig.from_env(
         project_dir=BASE_DIR,
         docs_dir=config.docs_dir,
@@ -650,94 +655,174 @@ async def api_workflow_chunks(request: Request) -> JSONResponse:
     return JSONResponse({"chunks": chunks, "total": len(chunks)})
 
 
+def _sample_balanced_indices(metadatas: list[dict[str, Any]], limit: int) -> list[int]:
+    """Select up to ``limit`` indices evenly across all source documents."""
+    total = len(metadatas)
+    if total <= limit:
+        return list(range(total))
+
+    by_source: dict[str, list[int]] = {}
+    for idx, meta in enumerate(metadatas):
+        src = (meta or {}).get("source", "?")
+        by_source.setdefault(src, []).append(idx)
+
+    n_sources = max(1, len(by_source))
+    base_quota = max(1, limit // n_sources)
+    selected: list[int] = []
+    leftovers: list[int] = []
+
+    for src in sorted(by_source):
+        idxs = by_source[src]
+        if len(idxs) <= base_quota:
+            selected.extend(idxs)
+        else:
+            step = len(idxs) / base_quota
+            chosen_pos = {min(len(idxs) - 1, int(i * step)) for i in range(base_quota)}
+            for pos, orig_idx in enumerate(idxs):
+                if pos in chosen_pos:
+                    selected.append(orig_idx)
+                else:
+                    leftovers.append(orig_idx)
+
+    if len(selected) < limit and leftovers:
+        need = limit - len(selected)
+        step = max(1, len(leftovers) / need)
+        for i in range(need):
+            pos = min(len(leftovers) - 1, int(i * step))
+            selected.append(leftovers[pos])
+
+    selected_sorted = sorted(set(selected))[:limit]
+    return selected_sorted
+
+
 async def api_workflow_embeddings(request: Request) -> JSONResponse:
-    """Return sampled embedding vectors for the matrix / scatter views."""
+    """Return balanced sampled embedding vectors for the matrix views."""
     runtime: AppRuntime = request.app.state.runtime
-    limit = min(500, int(request.query_params.get("limit", "200")))
+    limit = max(1, min(500, int(request.query_params.get("limit", "200"))))
 
     try:
+        meta_raw = runtime.rag.store._collection.get(include=["metadatas"])
+        all_ids = meta_raw.get("ids", [])
+        all_metas = meta_raw.get("metadatas") or []
+        if not all_ids:
+            return JSONResponse({"vectors": [], "ids": [], "metadata": [], "documents": [], "shape": [0, 0]})
+
+        chosen = _sample_balanced_indices(all_metas, limit)
+        sample_ids = [all_ids[i] for i in chosen]
         raw = runtime.rag.store._collection.get(
-            include=["embeddings", "metadatas"],
-            limit=limit,
+            ids=sample_ids,
+            include=["embeddings", "metadatas", "documents"],
         )
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=500)
 
     ids   = raw.get("ids", [])
-    vecs  = raw.get("embeddings") or []
-    metas = raw.get("metadatas", [])
+    raw_vecs = raw.get("embeddings")
+    vecs  = [] if raw_vecs is None else raw_vecs
+    metas = raw.get("metadatas") or []
+    docs  = raw.get("documents") or []
 
     total = runtime.rag.store.count()
-    dims  = len(vecs[0]) if vecs else 0
+    dims  = len(vecs[0]) if len(vecs) > 0 else 0
 
     return JSONResponse({
-        "vectors":  [list(v) for v in vecs],
-        "ids":      ids,
-        "metadata": [{"source": m.get("source",""), "chunk_index": m.get("chunk_index",0)} for m in metas],
-        "shape":    [total, dims],
+        "vectors":   [v.tolist() if hasattr(v, "tolist") else [float(x) for x in v] for v in vecs],
+        "ids":       ids,
+        "metadata":  [{"source": (m or {}).get("source", ""), "chunk_index": (m or {}).get("chunk_index", 0)} for m in metas],
+        "documents": [(d or "")[:220] for d in docs],
+        "shape":     [total, dims],
     })
 
 
 async def api_workflow_projection(request: Request) -> JSONResponse:
-    """Return 2-D PCA projection of sampled embeddings."""
+    """Return 2-D PCA projection of balanced sampled embeddings."""
     runtime: AppRuntime = request.app.state.runtime
-    limit = min(500, int(request.query_params.get("limit", "300")))
+    limit = max(1, min(500, int(request.query_params.get("limit", "300"))))
 
     try:
+        meta_raw = runtime.rag.store._collection.get(include=["metadatas"])
+        all_ids = meta_raw.get("ids", [])
+        all_metas = meta_raw.get("metadatas") or []
+        if not all_ids:
+            return JSONResponse({"points": [], "total_chunks": 0, "sources_count": 0, "variance_explained": [0, 0]})
+
+        chosen = _sample_balanced_indices(all_metas, limit)
+        sample_ids = [all_ids[i] for i in chosen]
         raw = runtime.rag.store._collection.get(
-            include=["embeddings", "metadatas"],
-            limit=limit,
+            ids=sample_ids,
+            include=["embeddings", "metadatas", "documents"],
         )
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=500)
 
-    vecs  = raw.get("embeddings") or []
-    metas = raw.get("metadatas", [])
-    if not vecs:
-        return JSONResponse({"points": []})
+    raw_vecs = raw.get("embeddings")
+    vecs  = [] if raw_vecs is None else raw_vecs
+    metas = raw.get("metadatas") or []
+    docs  = raw.get("documents") or []
+    if len(vecs) == 0:
+        return JSONResponse({"points": [], "total_chunks": 0, "sources_count": 0, "variance_explained": [0, 0]})
 
-    # Minimal in-process PCA (no numpy required — pure Python)
-    # Centre
+    # Minimal in-process PCA (pure Python, deflated power iteration for top-2 PCs)
     n, d = len(vecs), len(vecs[0])
-    mean = [sum(vecs[r][c] for r in range(n)) / n for c in range(d)]
-    centred = [[vecs[r][c] - mean[c] for c in range(d)] for r in range(n)]
+    mean = [sum(float(vecs[r][c]) for r in range(n)) / n for c in range(d)]
+    centred = [[float(vecs[r][c]) - mean[c] for c in range(d)] for r in range(n)]
+    total_var = sum(x * x for row in centred for x in row) / max(1, n)
 
-    # Power iteration for top-2 principal components
     import random
     random.seed(42)
 
-    def _power_iter(mat, k=2, iters=20):
-        n2, d2 = len(mat), len(mat[0])
-        # Random init
-        vv = [[random.gauss(0,1) for _ in range(d2)] for _ in range(k)]
+    def _top_pc(mat: list[list[float]], iters: int = 20) -> tuple[list[float], float]:
+        d2 = len(mat[0])
+        v = [random.gauss(0, 1) for _ in range(d2)]
+        norm0 = math.sqrt(sum(x * x for x in v)) or 1e-9
+        v = [x / norm0 for x in v]
         for _ in range(iters):
-            # Project: W = mat @ vv^T  (n×k)
-            W = [[sum(mat[r][c]*vv[j][c] for c in range(d2)) for j in range(k)] for r in range(n2)]
-            # Update: vv = mat^T @ W  (k×d2)
-            new_vv = [[sum(mat[r][c]*W[r][j] for r in range(n2)) for c in range(d2)] for j in range(k)]
-            # Orthonormalise (Gram-Schmidt)
-            out = []
-            for j in range(k):
-                vec = new_vv[j]
-                for prev in out:
-                    dot = sum(vec[c]*prev[c] for c in range(d2))
-                    vec = [vec[c] - dot*prev[c] for c in range(d2)]
-                norm = math.sqrt(sum(x*x for x in vec)) or 1e-9
-                out.append([x/norm for x in vec])
-            vv = out
-        return vv
+            proj = [sum(row[c] * v[c] for c in range(d2)) for row in mat]
+            new_v = [0.0] * d2
+            for r, p in enumerate(proj):
+                row = mat[r]
+                for c in range(d2):
+                    new_v[c] += row[c] * p
+            norm = math.sqrt(sum(x * x for x in new_v)) or 1e-9
+            v = [x / norm for x in new_v]
+        proj = [sum(row[c] * v[c] for c in range(d2)) for row in mat]
+        eig_var = sum(p * p for p in proj) / max(1, len(mat))
+        return v, eig_var
 
     try:
-        comps = _power_iter(centred, k=2, iters=15)
+        pc1, var1 = _top_pc(centred, iters=20)
+        # Deflate centred matrix along pc1 so pc2 is orthogonal and ordered by variance
+        deflated = []
+        for row in centred:
+            dot = sum(row[c] * pc1[c] for c in range(d))
+            deflated.append([row[c] - dot * pc1[c] for c in range(d)])
+        pc2, var2 = _top_pc(deflated, iters=20)
         points = []
         for r, (row, meta) in enumerate(zip(centred, metas)):
-            x = sum(row[c]*comps[0][c] for c in range(d))
-            y = sum(row[c]*comps[1][c] for c in range(d))
-            points.append({"x": round(x, 5), "y": round(y, 5), "source": meta.get("source","?"), "chunk_index": meta.get("chunk_index", r)})
+            x = sum(row[c] * pc1[c] for c in range(d))
+            y = sum(row[c] * pc2[c] for c in range(d))
+            preview = (docs[r] if r < len(docs) and docs[r] else "").strip().replace("\n", " ")[:180]
+            points.append({
+                "x": round(x, 5),
+                "y": round(y, 5),
+                "source": (meta or {}).get("source", "?"),
+                "chunk_index": (meta or {}).get("chunk_index", r),
+                "preview": preview,
+            })
+        var_ratios = [
+            round(var1 / total_var * 100, 1) if total_var > 0 else 0.0,
+            round(var2 / total_var * 100, 1) if total_var > 0 else 0.0,
+        ]
     except Exception:
         points = []
+        var_ratios = [0.0, 0.0]
 
-    return JSONResponse({"points": points})
+    return JSONResponse({
+        "points": points,
+        "total_chunks": runtime.rag.store.count(),
+        "sources_count": len({p["source"] for p in points}),
+        "variance_explained": var_ratios,
+    })
 
 
 async def api_workflow_query_trace(request: Request) -> JSONResponse:
@@ -832,20 +917,67 @@ async def api_workflow_record(request: Request) -> JSONResponse:
         ids   = raw.get("ids", [])
         docs  = raw.get("documents", [])
         metas = raw.get("metadatas", [])
-        vecs  = raw.get("embeddings") or []
+        raw_vecs = raw.get("embeddings")
+        vecs  = [] if raw_vecs is None else raw_vecs
         if not ids:
             return JSONResponse({"error": "No records found"}, status_code=404)
-        vec_preview = list(vecs[0][:8]) + ["…"] if vecs and len(vecs[0]) > 8 else list(vecs[0]) if vecs else []
+        first_vec = vecs[0] if len(vecs) > 0 else []
         return JSONResponse({
             "id":          ids[0],
             "document":    docs[0][:300] if docs else "",
-            "embedding":   [round(float(v), 4) for v in (vecs[0][:8] if vecs else [])],
-            "dims":        len(vecs[0]) if vecs else 0,
+            "embedding":   [round(float(v), 4) for v in first_vec[:8]],
+            "dims":        len(first_vec),
             "source":      metas[0].get("source", "") if metas else "",
             "chunk_index": metas[0].get("chunk_index", 0) if metas else 0,
         })
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=500)
+
+
+class MCPStreamableHTTPEndpoint:
+    """ASGI adapter for /mcp and /mcp/ that preserves MCP StreamableHTTP and adds a GET status view."""
+
+    def __init__(self, mcp_http_app: Any) -> None:
+        self._mcp_http_app = mcp_http_app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope["type"] == "http" and scope.get("method") == "GET":
+            headers = {
+                k.decode("latin1").lower(): v.decode("latin1")
+                for k, v in scope.get("headers", [])
+            }
+            accept = headers.get("accept", "").lower()
+            has_session = "mcp-session-id" in headers
+            if not has_session and "text/event-stream" not in accept:
+                app_obj = scope.get("app")
+                runtime: AppRuntime | None = getattr(getattr(app_obj, "state", None), "runtime", None)
+                tools = (
+                    list(runtime.mcp_manager.registered_tool_names)
+                    if runtime is not None and runtime.mcp_manager is not None
+                    else ["list_docs", "read_doc", "get_current_datetime", "calculate"]
+                )
+                payload = {
+                    "name": mcp_server.name,
+                    "protocol": "MCP Streamable HTTP",
+                    "endpoint": "/mcp",
+                    "status": "ready",
+                    "docs_dir": str(runtime.config.docs_dir) if runtime is not None else None,
+                    "tools": tools,
+                    "hint": "Connect with an MCP Streamable HTTP client (POST /mcp with Accept: application/json, text/event-stream).",
+                }
+                resp = JSONResponse(payload)
+                await resp(scope, receive, send)
+                return
+
+        # Normalize trailing slash (/mcp/ -> /mcp) so MCP clients never hit a 307 redirect.
+        normalized_scope = dict(scope)
+        if normalized_scope.get("path") == "/mcp/":
+            normalized_scope["path"] = "/mcp"
+            normalized_scope["raw_path"] = b"/mcp"
+        await self._mcp_http_app(normalized_scope, receive, send)
+
+
+_mcp_endpoint = MCPStreamableHTTPEndpoint(mcp_server.streamable_http_app())
 
 
 routes = [
@@ -865,22 +997,31 @@ routes = [
     Route("/api/workflow/query-trace", api_workflow_query_trace, methods=["POST"]),
     Route("/api/workflow/tool", api_workflow_tool, methods=["POST"]),
     Route("/api/workflow/record", api_workflow_record, methods=["GET"]),
+    Route("/mcp", _mcp_endpoint, methods=["GET", "POST", "DELETE", "OPTIONS"]),
+    Route("/mcp/", _mcp_endpoint, methods=["GET", "POST", "DELETE", "OPTIONS"]),
     Mount("/static", app=StaticFiles(directory=STATIC_DIR), name="static"),
-    Mount("/", app=mcp_server.streamable_http_app()),
 ]
 
+
+class RequestIdMiddleware:
+    """Pure ASGI middleware that binds a short request_id without buffering SSE/MCP streams."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        token = REQUEST_ID_VAR.set(uuid.uuid4().hex[:8])
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            REQUEST_ID_VAR.reset(token)
+
+
 app = Starlette(routes=routes, lifespan=lifespan)
-
-
-async def request_id_middleware(request: Request, call_next):
-    token = REQUEST_ID_VAR.set(uuid.uuid4().hex[:8])
-    try:
-        return await call_next(request)
-    finally:
-        REQUEST_ID_VAR.reset(token)
-
-
-app.add_middleware(BaseHTTPMiddleware, dispatch=request_id_middleware)
+app.add_middleware(RequestIdMiddleware)
 
 if __name__ == "__main__":
     import uvicorn

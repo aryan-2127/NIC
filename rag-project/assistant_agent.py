@@ -230,7 +230,7 @@ def main() -> None:
     logger.info(
         "CLI starting: interactive=%s provider=%s no_rag=%s no_mcp=%s reindex=%s top_k=%d",
         args.interactive,
-        args.provider or config.llm_provider,
+        "ollama",
         args.no_rag,
         args.no_mcp,
         args.reindex,
