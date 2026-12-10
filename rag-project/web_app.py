@@ -38,6 +38,7 @@ from local_assistant.config import BASE_DIR, AssistantConfig, load_config
 from local_assistant.logging_config import REQUEST_ID_VAR, setup_logging
 from local_assistant.mcp import MCPServerConfig, MCPSessionManager
 from local_assistant.mcp.server import get_current_datetime as _get_current_datetime_fn
+from local_assistant.mcp.server import mcp_server
 from local_assistant.rag import RAGPipeline, format_context
 from local_assistant.rag.loader import SUPPORTED_EXTENSIONS, read_document_text
 
@@ -136,10 +137,14 @@ async def lifespan(app: Starlette):
                 pass
 
     rag_tool = build_rag_tool(runtime.rag, default_top_k=config.top_k)
+    # Avoid self-connect deadlock if MCP_SERVER_URL points to this same server (:8000/mcp).
+    ext_url = config.mcp_server_url
+    if ext_url and ("127.0.0.1:8000" in ext_url or "localhost:8000" in ext_url):
+        ext_url = None
     mcp_cfg = MCPServerConfig.from_env(
         project_dir=BASE_DIR,
         docs_dir=config.docs_dir,
-        server_url=config.mcp_server_url,
+        server_url=ext_url,
         server_command=config.mcp_server_command,
         server_args=config.mcp_server_args,
     )
@@ -156,7 +161,8 @@ async def lifespan(app: Starlette):
     app.state.runtime = runtime
     warm_task = asyncio.create_task(_warm_index())
     try:
-        yield
+        async with mcp_server.session_manager.run():
+            yield
     finally:
         warm_task.cancel()
         if runtime.mcp_manager is not None:
@@ -419,6 +425,18 @@ async def api_chat_stream(request: Request) -> StreamingResponse:
             logger.exception("Streaming chat request failed")
             yield f"data: {json.dumps({'type': 'error', 'error': f'{type(exc).__name__}: {exc}'})}\n\n"
             return
+
+        if not streamed_text:
+            try:
+                fallback_reply = await agent.reply(UserMsg(name="User", content=prompt_text))
+                fallback_text = fallback_reply.get_text_content() or ""
+                if fallback_text:
+                    streamed_text = fallback_text
+                    yield f"data: {json.dumps({'type': 'delta', 'delta': fallback_text})}\n\n"
+            except Exception as exc:
+                logger.exception("Fallback reply failed")
+                yield f"data: {json.dumps({'type': 'error', 'error': f'{type(exc).__name__}: {exc}'})}\n\n"
+                return
 
         latency_ms = round((time.perf_counter() - start_time) * 1000)
         active_model = runtime.config.ollama_chat_model
@@ -848,6 +866,7 @@ routes = [
     Route("/api/workflow/tool", api_workflow_tool, methods=["POST"]),
     Route("/api/workflow/record", api_workflow_record, methods=["GET"]),
     Mount("/static", app=StaticFiles(directory=STATIC_DIR), name="static"),
+    Mount("/", app=mcp_server.streamable_http_app()),
 ]
 
 app = Starlette(routes=routes, lifespan=lifespan)
