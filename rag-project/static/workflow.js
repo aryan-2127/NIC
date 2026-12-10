@@ -66,9 +66,9 @@ const TIPS = {
   "pca": "Principal Component Analysis: a math technique to project high-dimensional vectors (768 dims) down to 2D for visualization.",
 };
 
-// ===========================================================
+// ===========================================================
 // 2. Bootstrap
-// ===========================================================
+// ===========================================================
 function initWorkflow() {
   buildOverlayHTML();
   attachNavListeners();
@@ -100,9 +100,9 @@ function closeWorkflow() {
   stopPlay();
 }
 
-// ===========================================================
+// ===========================================================
 // 3. HTML scaffold
-// ===========================================================
+// ===========================================================
 function buildOverlayHTML() {
   const overlay = document.createElement("div");
   overlay.id = "workflowOverlay";
@@ -121,7 +121,7 @@ function buildOverlayHTML() {
   overlay.innerHTML = `
     <nav class="wf-nav" aria-label="Workflow steps" id="wfNav">
       <div class="wf-nav-header">
-        <div class="wf-nav-title">ð­ Workflow Explorer</div>
+        <div class="wf-nav-title"> Workflow Explorer</div>
         <div class="wf-nav-sub">Step-by-step pipeline walkthrough</div>
         <div class="wf-nav-progress"><div class="wf-nav-progress-bar" id="wfProgressBar" style="width:0%"></div></div>
       </div>
@@ -145,13 +145,13 @@ function buildOverlayHTML() {
           <span class="wf-demo-badge" id="wfDemoBadge" style="display:none">⚙️ Demo mode</span>
         </div>
         <div class="wf-topbar-controls">
-          <button class="wf-ctrl-btn" id="wfPrevBtn" aria-label="Previous step">-> Prev</button>
+          <button class="wf-ctrl-btn" id="wfPrevBtn" aria-label="Previous step">-> Prev</button>
           <button class="wf-ctrl-btn primary" id="wfPlayBtn" aria-label="Play/pause auto-advance">> Play</button>
           <button class="wf-ctrl-btn" id="wfNextBtn" aria-label="Next step">Next |</button>
           <div class="wf-speed-wrap">
             <span>Speed</span>
             <input type="range" id="wfSpeedSlider" min="0.5" max="3" step="0.5" value="1" aria-label="Playback speed">
-            <span id="wfSpeedLabel" class="mono">1Ã-</span>
+            <span id="wfSpeedLabel" class="mono">1x</span>
           </div>
         </div>
       </div>
@@ -176,9 +176,9 @@ function buildOverlayHTML() {
   document.body.appendChild(overlay);
 }
 
-// ===========================================================
+// ===========================================================
 // 4. Module HTML builders
-// ===========================================================
+// ===========================================================
 function moduleShell(id, label, title, whatHtml, mainHtml, hoodHtml) {
   return `
 <section class="wf-module" id="wfMod-${id}" role="tabpanel" aria-label="${title}">
@@ -186,13 +186,13 @@ function moduleShell(id, label, title, whatHtml, mainHtml, hoodHtml) {
   ${mainHtml}
   <details class="wf-hood">
     <summary class="wf-hood-toggle">
-      ð§ Under the hood
+      Under the hood
       <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 4l4 4 4-4" stroke-linecap="round" stroke-linejoin="round"/></svg>
     </summary>
     <div class="wf-hood-body">${hoodHtml}</div>
   </details>
   <div class="wf-module-footer">
-    <button class="wf-prev-btn" onclick="window._wfPrev()">-> Previous</button>
+    <button class="wf-prev-btn" onclick="window._wfPrev()">-> Previous</button>
     <button class="wf-next-btn" onclick="window._wfNext()">Next |</button>
   </div>
 </section>`;
@@ -236,7 +236,7 @@ function buildPipelineSVGContent() {
     { id:"docs",     x:30,  y:30,  w:130, h:60, label:"docs/",          sub:"PDF.MD.TXT.IMG",  color:"#B85042", step:1 },
     { id:"loader",   x:200, y:30,  w:150, h:60, label:"loader.py",       sub:"load_documents",  color:"#843D50", step:1 },
     { id:"chunker",  x:390, y:30,  w:150, h:60, label:"pipeline.py",     sub:"chunk_documents", color:"#641F32", step:2 },
-    { id:"embedder", x:580, y:30,  w:160, h:60, label:"OllamaEmbedder",  sub:"embed_texts Ã-16", color:"#4A6080", step:3 },
+    { id:"embedder", x:580, y:30,  w:160, h:60, label:"OllamaEmbedder",  sub:"embed_texts x16", color:"#4A6080", step:3 },
     { id:"chroma",   x:780, y:30,  w:150, h:60, label:"ChromaDB",        sub:"upsert_chunks",   color:"#3D6B4F", step:6 },
     // Query phase
     { id:"browser",  x:30,  y:230, w:130, h:60, label:"Browser",         sub:"POST /api/chat/stream", color:"#5B7FA6", step:7 },
@@ -319,14 +319,14 @@ function buildModuleB() {
     `When <strong>load_documents()</strong> runs, it scans the <code>docs/</code> folder and routes each file through the right extractor: UTF-8 for text/markdown, pymupdf for PDFs, pytesseract OCR for images.`,
     `<div class="wf-card">
       <div class="wf-card-title">Files in docs/</div>
-      <div class="wf-file-grid" id="wfFileGrid"><div style="color:var(--text-muted);font-size:12px">Loading-¦</div></div>
+      <div class="wf-file-grid" id="wfFileGrid"><div style="color:var(--text-muted);font-size:12px">Loading...</div></div>
     </div>
     <div class="wf-card" id="wfExtractCard" style="display:none">
       <div class="wf-card-title">Extraction route</div>
       <div class="wf-extraction-route" id="wfExtractionRoute"></div>
       <div class="wf-text-preview" id="wfTextPreview">Select a file above to preview its extracted text.</div>
     </div>`,
-    `<code>local_assistant/rag/loader.py</code> -º <code>read_document_text()</code><br>
+    `<code>local_assistant/rag/loader.py</code> > <code>read_document_text()</code><br>
     PDF: <code>pymupdf</code> (primary) | <code>pypdf</code> (fallback); embedded images OCR'd via <code>pytesseract</code> if installed.<br>
     Images: <code>pytesseract.image_to_string()</code>; placeholder note if Tesseract is missing.<br>
     TXT/MD: plain UTF-8 read.`
@@ -347,10 +347,10 @@ function buildModuleC() {
           <div class="wf-slider-label">Overlap <span class="wf-slider-val" id="wfOverlapVal">100</span></div>
           <input type="range" id="wfOverlapSlider" min="0" max="500" step="10" value="100" aria-label="Overlap">
         </div>
-        <button class="wf-ctrl-btn" id="wfResetChunkBtn" title="Reset to .env defaults">->º Reset to .env</button>
+        <button class="wf-ctrl-btn" id="wfResetChunkBtn" title="Reset to .env defaults">Reset to defaults</button>
       </div>
       <div style="margin-top:12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-        <button class="wf-ctrl-btn primary" id="wfApplyChunkBtn">â[!] Apply to backend &amp; re-index</button>
+        <button class="wf-ctrl-btn primary" id="wfApplyChunkBtn">Apply to backend &amp; re-index</button>
         <span id="wfApplyChunkStatus" style="font-size:12px;color:var(--text-muted)">Note: This will re-embed all docs with the new parameters. .env is not changed.</span>
       </div>
     </div>
@@ -370,7 +370,7 @@ function buildModuleC() {
           <option value="_sample">Sample text</option>
         </select>
       </div>
-      <div class="wf-chunk-vis" id="wfChunkVis"><span style="color:var(--text-muted)">Computing-¦</span></div>
+      <div class="wf-chunk-vis" id="wfChunkVis"><span style="color:var(--text-muted)">Computing...</span></div>
     </div>
     <div class="wf-card">
       <div class="wf-card-title">Chunk list</div>
@@ -381,16 +381,16 @@ function buildModuleC() {
       <div id="wfOverlapDemo" style="display:none;font-size:12.5px;line-height:1.65;color:var(--text-secondary)">
         <p>Imagine a sentence that spans the boundary between two chunks:</p>
         <p><strong>Without overlap:</strong><br>
-        Chunk 0: "-¦The RAG pipeline uses ChromaDB for vector"<br>
-        Chunk 1: "storage and retrieval based on L2 distance-¦"<br>
+        Chunk 0: "...The RAG pipeline uses ChromaDB for vector"<br>
+        Chunk 1: "storage and retrieval based on L2 distance..."<br>
         | Neither chunk contains the full sentence.</p>
         <p><strong>With 100-char overlap:</strong><br>
-        Chunk 0: "-¦The RAG pipeline uses ChromaDB for vector storage and retrieval based on L2 distance-¦"<br>
+        Chunk 0: "...The RAG pipeline uses ChromaDB for vector storage and retrieval based on L2 distance..."<br>
         | The boundary context appears complete in at least one chunk.</p>
       </div>
     </div>`,
-    `<code>local_assistant/rag/pipeline.py</code> -º <code>chunk_text()</code> | <code>chunk_documents()</code><br>
-    Algorithm: character windows, <code>step = chunk_size â- overlap</code>; split points prefer <code>\\n</code> then <code>' '</code> over the second half of each window to avoid mid-word cuts.<br>
+    `<code>local_assistant/rag/pipeline.py</code> > <code>chunk_text()</code> | <code>chunk_documents()</code><br>
+    Algorithm: character windows, <code>step = chunk_size - overlap</code>; split points prefer <code>\\n</code> then <code>' '</code> over the second half of each window to avoid mid-word cuts.<br>
     Chunk IDs: <code>"{source}::chunk_{index}"</code> - used as ChromaDB upsert keys.`
   );
 }
@@ -401,12 +401,12 @@ function buildModuleD() {
     `<div class="wf-card">
       <div class="wf-card-title">Pick a chunk from your indexed docs</div>
       <select id="wfEmbedChunkSel" style="padding:7px 10px;border-radius:var(--radius-sm);border:1px solid var(--border-subtle);background:var(--bg-elevated);font-family:var(--font-sans);font-size:12px;color:var(--text-primary);width:100%;outline:none">
-        <option value="0">Loading-¦</option>
+        <option value="0">Loading...</option>
       </select>
       <div style="margin-top:10px">
         <div style="font-size:11px;color:var(--text-muted);margin-bottom:4px">Or type custom text to embed:</div>
         <div style="display:flex;gap:8px">
-          <input id="wfEmbedCustomInput" type="text" placeholder="Type any text-¦" style="flex:1;padding:7px 10px;border-radius:var(--radius-sm);border:1px solid var(--border-subtle);background:var(--bg-surface);font-family:var(--font-sans);font-size:12px;color:var(--text-primary);outline:none">
+          <input id="wfEmbedCustomInput" type="text" placeholder="Type any text..." style="flex:1;padding:7px 10px;border-radius:var(--radius-sm);border:1px solid var(--border-subtle);background:var(--bg-surface);font-family:var(--font-sans);font-size:12px;color:var(--text-primary);outline:none">
           <button class="wf-ctrl-btn primary" id="wfEmbedCustomBtn">Embed ></button>
         </div>
         <div id="wfEmbedCustomNote" style="font-size:11px;color:var(--text-muted);margin-top:4px"></div>
@@ -439,7 +439,7 @@ function buildModuleD() {
         Total embed calls = <strong id="wfBatchCalc"> "</strong> batches for the current document set.
       </p>
     </div>`,
-    `<code>pipeline.py</code> -º <code>OllamaEmbedder.embed_texts()</code><br>
+    `<code>pipeline.py</code> > <code>OllamaEmbedder.embed_texts()</code><br>
     Uses <code>ollama.Client.embed(model=..., input=batch)</code>; iterates in slices of 16.<br>
     Vector dimensionality depends on the model: nomic-embed-text | 768 dims.`
   );
@@ -450,7 +450,7 @@ function buildModuleMatrix() {
     `Interactive 3D visualization - <strong>X axis = chunk index</strong>, <strong>Y axis = embedding value</strong>, <strong>Z axis = dimension</strong>. Drag to rotate freely. The 2D heatmap tab shows the full grid.`,
     `<div class="wf-card">
       <div class="wf-card-title" style="display:flex;justify-content:space-between;align-items:center">
-        <span>Matrix <span class="mono" id="wfMatrixShape" style="color:var(--text-muted);font-size:11px">loading-¦</span></span>
+        <span>Matrix <span class="mono" id="wfMatrixShape" style="color:var(--text-muted);font-size:11px">loading...</span></span>
         <div class="wf-view-toggle">
           <button class="wf-view-btn" id="wfMatrix2dBtn">2D Heatmap</button>
           <button class="wf-view-btn active" id="wfMatrix3dBtn">3D Rotate</button>
@@ -466,16 +466,16 @@ function buildModuleMatrix() {
         <div class="wf-canvas-tooltip" id="wfMatrixTooltip" style="display:none;position:fixed"></div>
       </div>
       <p style="font-size:11px;color:var(--text-muted);margin:8px 0 0">
-        3D view shows first <strong id="wfMatrix3dInfo"> "</strong> chunks Ã- <strong id="wfMatrix3dDims"> "</strong> dims for performance.
-        Colors: <span style="color:#e05050">â- </span> positive &nbsp; <span style="color:#5080e0">â- </span> negative.
+        3D view shows first <strong id="wfMatrix3dInfo"> "</strong> chunks x <strong id="wfMatrix3dDims"> "</strong> dims for performance.
+        Colors: <span style="color:#e05050">&#9632;</span> positive &nbsp; <span style="color:#5080e0">&#9632;</span> negative.
       </p>
     </div>
     <div class="wf-card" id="wfMatrixChunkCard" style="display:none">
       <div class="wf-card-title">Selected chunk</div>
       <div class="wf-text-preview" id="wfMatrixChunkText"></div>
     </div>`,
-    `<code>pipeline.py</code> -º <code>LocalVectorStore._collection.get()</code> returns stored embeddings.<br>
-    3D view: software-rendered bar chart using canvas 2D API with rotation matrix math. Full matrix shape e.g. <strong>4775 Ã- 768</strong>, sampled to <=¤40 chunks Ã- <=¤64 dims for the 3D view.`
+    `<code>pipeline.py</code> > <code>LocalVectorStore._collection.get()</code> returns stored embeddings.<br>
+    3D view: software-rendered bar chart using canvas 2D API with rotation matrix math. Full matrix shape e.g. <strong>4775 x 768</strong>, sampled to <=40 chunks x <=64 dims for the 3D view.`
   );
 }
 
@@ -522,7 +522,7 @@ function buildModuleF() {
         <div class="wf-stat-pill" style="min-width:160px"><span class="wf-stat-num" style="font-size:12px" id="wfChromaPath"> "</span><span class="wf-stat-label">Persist path</span></div>
       </div>
     </div>`,
-    `<code>pipeline.py</code> -º <code>LocalVectorStore.upsert_chunks()</code> calls <code>chromadb.PersistentClient.collection.upsert(ids=-¦)</code>.<br>
+    `<code>pipeline.py</code> > <code>LocalVectorStore.upsert_chunks()</code> calls <code>chromadb.PersistentClient.collection.upsert(ids=...)</code>.<br>
     Persistence: ChromaDB writes to <code>.chroma_db/</code> on every upsert - no flush needed. Survives server restarts.`
   );
 }
@@ -533,7 +533,7 @@ function buildModuleG() {
     `<div class="wf-card">
       <div class="wf-card-title">Ask a question</div>
       <div class="wf-prompt-query-wrap">
-        <input id="wfPromptQueryInput" class="wf-prompt-query-input" type="text" placeholder="Type a question - prompt assembles live-¦" value="What are the chunking parameters?">
+        <input id="wfPromptQueryInput" class="wf-prompt-query-input" type="text" placeholder="Type a question - prompt assembles live..." value="What are the chunking parameters?">
         <button class="wf-ctrl-btn primary" id="wfPromptAssembleBtn">Assemble ></button>
       </div>
       <div style="margin-top:8px;display:flex;align-items:center;gap:10px">
@@ -542,18 +542,18 @@ function buildModuleG() {
           <span class="toggle-track"></span> Include RAG context
         </label>
         <span class="wf-token-counter" id="wfPromptCounter">0 chars</span>
-        <span id="wfPromptSpinner" style="display:none;font-size:11px;color:var(--text-muted)">â³ Retrieving-¦</span>
+        <span id="wfPromptSpinner" style="display:none;font-size:11px;color:var(--text-muted)">Loading...</span>
       </div>
     </div>
     <div class="wf-card">
-      <div class="wf-card-title">Assembled prompt <span style="font-size:10px;font-weight:400;color:var(--accent-green)">â-  context</span> <span style="font-size:10px;font-weight:400;color:var(--accent-burgundy)">â-  question</span> <span style="font-size:10px;font-weight:400;color:var(--text-muted)">â-  instruction</span></div>
-      <div class="wf-prompt-box" id="wfPromptBox">Start typing above-¦</div>
+      <div class="wf-card-title">Assembled prompt <span style="font-size:10px;font-weight:400;color:var(--accent-green)"> context</span> <span style="font-size:10px;font-weight:400;color:var(--accent-burgundy)"> question</span> <span style="font-size:10px;font-weight:400;color:var(--text-muted)"> instruction</span></div>
+      <div class="wf-prompt-box" id="wfPromptBox">Start typing above...</div>
     </div>
     <div class="wf-card" id="wfPromptChunksCard" style="display:none">
       <div class="wf-card-title">Retrieved chunks</div>
       <div id="wfPromptChunks" class="wf-chunk-list"></div>
     </div>`,
-    `<code>web_app.py</code> -º <code>api_chat_stream()</code> builds <code>prompt_text</code>:<br>
+    `<code>web_app.py</code> > <code>api_chat_stream()</code> builds <code>prompt_text</code>:<br>
     <code>format_context(retrieved_chunks)</code> | numbered list with source filenames | prepended as "Retrieved Local Document Context:" block.`
   );
 }
@@ -575,7 +575,7 @@ function buildModuleH() {
       </div>
       <div style="margin-top:12px;display:flex;gap:8px">
         <button class="wf-ctrl-btn primary" id="wfAnimateReactBtn">> Animate loop</button>
-        <button class="wf-ctrl-btn" id="wfResetReactBtn">->º Reset</button>
+        <button class="wf-ctrl-btn" id="wfResetReactBtn">-> Reset</button>
       </div>
     </div>
     <div class="wf-card">
@@ -585,14 +585,14 @@ function buildModuleH() {
     <div class="wf-card">
       <div class="wf-card-title">Security boundaries</div>
       <div class="wf-security-box">
-        <div class="wf-security-icon">ð¡ï¸</div>
+        <div class="wf-security-icon"></div>
         <div class="wf-security-text">
           <strong>read_doc / list_docs</strong>: sandboxed to <code>docs/</code>. Path traversal (e.g. <code>../../.env</code>) is rejected with <code>PermissionError</code> before file open.<br>
-          <strong>calculate</strong>: Python AST parser - only <code>+  â-  *  /  **</code> on literal numbers. <code>eval()</code> never called.
+          <strong>calculate</strong>: Python AST parser - only <code>+   *  /  **</code> on literal numbers. <code>eval()</code> never called.
         </div>
       </div>
     </div>`,
-    `<code>agentscope/agent/_agent.py</code> -º <code>Agent.reply_stream()</code><br>
+    `<code>agentscope/agent/_agent.py</code> > <code>Agent.reply_stream()</code><br>
     MCP tools registered via <code>MCPSessionManager</code> (<code>local_assistant/mcp/client.py</code>).<br>
     Stdio transport: <code>StdioMCPConfig</code> | subprocess pipe | <code>server.py</code>.`
   );
@@ -631,7 +631,7 @@ function buildModuleI() {
       <div class="wf-card-title">Select a combination</div>
       <div class="wf-toggle-grid" id="wfToggleGrid">${grid}</div>
     </div>`,
-    `<code>web_app.py</code> -º <code>api_chat_stream()</code>: if <code>use_mcp and runtime.mcp_manager.toolkit</code> | full MCP toolkit; else minimal toolkit with <code>get_current_datetime</code> always injected via <code>FunctionTool</code>.`
+    `<code>web_app.py</code> > <code>api_chat_stream()</code>: if <code>use_mcp and runtime.mcp_manager.toolkit</code> | full MCP toolkit; else minimal toolkit with <code>get_current_datetime</code> always injected via <code>FunctionTool</code>.`
   );
 }
 
@@ -642,8 +642,8 @@ function buildModuleJ() {
       <div class="wf-card-title">Simulation controls</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="wf-ctrl-btn primary" id="wfSseSimBtn">> Simulate normal response</button>
-        <button class="wf-ctrl-btn" id="wfSseToolBtn">ð§ Simulate tool-call turn</button>
-        <button class="wf-ctrl-btn" id="wfSseClearBtn">âx Clear</button>
+        <button class="wf-ctrl-btn" id="wfSseToolBtn">Simulate tool-call turn</button>
+        <button class="wf-ctrl-btn" id="wfSseClearBtn">x Clear</button>
       </div>
     </div>
     <div class="wf-card">
@@ -663,8 +663,8 @@ function buildModuleJ() {
       <div class="wf-card-title">Raw frame log <button class="wf-ctrl-btn" id="wfCopyLogBtn" style="float:right;padding:3px 8px;font-size:11px">Copy</button></div>
       <div class="wf-raw-log" id="wfRawLog"></div>
     </div>`,
-    `<code>web_app.py</code> -º <code>event_generator()</code> yields <code>data: {json}\\n\\n</code> SSE frames.<br>
-    <code>static/app.js</code> -º <code>sendQuestion()</code> reads via <code>res.body.getReader()</code> and splits on <code>"\\n"</code>.`
+    `<code>web_app.py</code> > <code>event_generator()</code> yields <code>data: {json}\\n\\n</code> SSE frames.<br>
+    <code>static/app.js</code> > <code>sendQuestion()</code> reads via <code>res.body.getReader()</code> and splits on <code>"\\n"</code>.`
   );
 }
 
@@ -689,9 +689,9 @@ function buildModuleK() {
     `<div class="wf-card">
       <div class="wf-card-title">Question</div>
       <div class="wf-prompt-query-wrap">
-        <input id="wfLiveInput" class="wf-prompt-query-input" type="text" placeholder="Ask a question-¦" value="What is the chunking overlap used in this project?">
+        <input id="wfLiveInput" class="wf-prompt-query-input" type="text" placeholder="Ask a question..." value="What is the chunking overlap used in this project?">
         <button class="wf-ctrl-btn primary" id="wfLiveRunBtn">> Run</button>
-        <button class="wf-ctrl-btn" id="wfLiveStopBtn" disabled>â-  Stop</button>
+        <button class="wf-ctrl-btn" id="wfLiveStopBtn" disabled> Stop</button>
       </div>
     </div>
     <div class="wf-card">
@@ -706,14 +706,14 @@ function buildModuleK() {
       <div class="wf-card-title">Response</div>
       <div class="wf-text-preview" id="wfLiveResponse" style="min-height:60px"> "</div>
     </div>`,
-    `<code>web_app.py</code> -º <code>POST /api/chat/stream</code>: SSE endpoint.<br>
+    `<code>web_app.py</code> > <code>POST /api/chat/stream</code>: SSE endpoint.<br>
     Stage timings are estimated client-side by tracking when the first delta arrives vs request start.`
   );
 }
 
-// ===========================================================
+// ===========================================================
 // 5. Navigation
-// ===========================================================
+// ===========================================================
 function attachNavListeners() {
   document.getElementById("wfCloseBtn").addEventListener("click", closeWorkflow);
 
@@ -724,7 +724,7 @@ function attachNavListeners() {
 
   document.getElementById("wfSpeedSlider").addEventListener("input", e => {
     WF.speed = parseFloat(e.target.value);
-    document.getElementById("wfSpeedLabel").textContent = WF.speed + "Ã-";
+    document.getElementById("wfSpeedLabel").textContent = WF.speed + "x";
   });
 
   document.querySelectorAll(".wf-step-btn").forEach(btn => {
@@ -825,7 +825,7 @@ function togglePlay() {
   WF.playing = !WF.playing;
   const btn = document.getElementById("wfPlayBtn");
   if (WF.playing) {
-    btn.textContent = "â¸ Pause";
+    btn.textContent = "|| Pause";
     scheduleNextStep();
   } else {
     btn.textContent = "> Play";
@@ -852,9 +852,9 @@ function scheduleNextStep() {
   }, 4000 / WF.speed);
 }
 
-// ===========================================================
+// ===========================================================
 // 6. Data loading
-// ===========================================================
+// ===========================================================
 async function loadConfig() {
   try {
     const r = await fetch("/api/workflow/config");
@@ -953,9 +953,9 @@ function generateDemoPoints() {
   return points;
 }
 
-// ===========================================================
+// ===========================================================
 // 7. Module activators
-// ===========================================================
+// ===========================================================
 async function activateModule(id) {
   if (id === "pipeline")  activatePipeline();
   if (id === "loading")   await activateLoading();
@@ -971,7 +971,7 @@ async function activateModule(id) {
   if (id === "live")      ; // already set up
 }
 
-// â-â- A â-â-
+// -A --
 function activatePipeline() {
   updatePipelineHighlight();
 }
@@ -986,7 +986,7 @@ function updatePipelineHighlight() {
 const NODE_DETAILS = {
   docs:     { title:"docs/ directory", body:"Source documents. Supported types: .pdf, .md, .txt, .png, .jpg, .jpeg, .webp. Scanned into <code>load_documents()</code> on each index run." },
   loader:   { title:"loader.py - load_documents()", body:"Routes each file: UTF-8 for text/md; pymupdf+pypdf for PDFs; pytesseract OCR for images. Returns a list of <code>Document(source, content)</code>." },
-  chunker:  { title:"pipeline.py - chunk_documents()", body:"Splits each document into overlapping character windows. <code>step = chunk_size â- overlap</code>. Split points prefer newlines and spaces." },
+  chunker:  { title:"pipeline.py - chunk_documents()", body:"Splits each document into overlapping character windows. <code>step = chunk_size - overlap</code>. Split points prefer newlines and spaces." },
   embedder: { title:"OllamaEmbedder.embed_texts()", body:"Calls <code>ollama.Client.embed(model='nomic-embed-text', input=batch)</code> in batches of 16. Returns 768-dim float vectors." },
   chroma:   { title:"ChromaDB - upsert_chunks()", body:"Persistent vector store in <code>.chroma_db/</code>. Uses upsert by chunk_id - re-indexing never creates duplicates." },
   browser:  { title:"Browser - POST /api/chat/stream", body:"Sends JSON payload: <code>{question, use_rag, use_mcp, top_k}</code>. Reads the SSE stream with <code>ReadableStream</code>." },
@@ -1010,7 +1010,7 @@ function showNodeDetail(nid) {
   card.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
-// â-â- B â-â-
+// -B --
 async function activateLoading() {
   const grid = document.getElementById("wfFileGrid");
   if (WF.docs.length === 0 && WF.status) WF.docs = WF.status.docs || [];
@@ -1042,7 +1042,7 @@ async function selectFileForLoading(doc, cardEl) {
 
   const route = document.getElementById("wfExtractionRoute");
   const preview = document.getElementById("wfTextPreview");
-  preview.textContent = "Loading-¦";
+  preview.textContent = "Loading...";
 
   // Show extraction route
   const steps = getExtractionRoute(doc.ext);
@@ -1056,7 +1056,7 @@ async function selectFileForLoading(doc, cardEl) {
     const r = await fetch(`/api/docs/${enc}`);
     if (r.ok) {
       const d = await r.json();
-      preview.textContent = (d.content || "").slice(0, 1000) + (d.content?.length > 1000 ? "\n-¦(truncated)" : "");
+      preview.textContent = (d.content || "").slice(0, 1000) + (d.content?.length > 1000 ? "\n...(truncated)" : "");
     } else { preview.textContent = "(Could not load preview)"; }
   } catch { preview.textContent = "(Error loading document)"; }
 }
@@ -1067,7 +1067,7 @@ function getExtractionRoute(ext) {
   return ["File open", "UTF-8 read", "Plain text"];
 }
 
-// â-â- C â-â-
+// -C --
 function setupChunkingLab() {
   const sizeSlider = document.getElementById("wfChunkSizeSlider");
   const overlapSlider = document.getElementById("wfOverlapSlider");
@@ -1100,9 +1100,9 @@ function setupChunkingLab() {
     const btn = document.getElementById("wfApplyChunkBtn");
     const status = document.getElementById("wfApplyChunkStatus");
     btn.disabled = true;
-    btn.textContent = "â³ Re-indexing-¦";
+    btn.textContent = "Re-indexing...";
     status.textContent = "";
-    wfLog("info", `Applying chunk_size=${WF.chunking.size}, overlap=${WF.chunking.overlap} to backend-¦`);
+    wfLog("info", `Applying chunk_size=${WF.chunking.size}, overlap=${WF.chunking.overlap} to backend...`);
     try {
       // Update the runtime RAG pipeline parameters then reindex
       const r = await fetch("/api/reindex", {
@@ -1112,7 +1112,7 @@ function setupChunkingLab() {
       });
       const d = await r.json();
       if (r.ok) {
-        status.textContent = `âx Re-indexed ${d.chunks_count} chunks with size=${WF.chunking.size}, overlap=${WF.chunking.overlap}. Note: .env unchanged - restart to revert.`;
+        status.textContent = `x Re-indexed ${d.chunks_count} chunks with size=${WF.chunking.size}, overlap=${WF.chunking.overlap}. Note: .env unchanged - restart to revert.`;
         status.style.color = "var(--accent-green)";
         wfLog("info", `Re-index complete: ${d.chunks_count} chunks`);
         // Reset cached embeddings so they reload on next visit
@@ -1122,12 +1122,12 @@ function setupChunkingLab() {
         throw new Error(d.error || "Re-index failed");
       }
     } catch (err) {
-      status.textContent = "âO " + err.message;
+      status.textContent = "O " + err.message;
       status.style.color = "#B85042";
       wfLog("error", "Apply chunk params failed: " + err.message);
     } finally {
       btn.disabled = false;
-      btn.textContent = "â[!] Apply to backend & re-index";
+      btn.textContent = "Apply to backend & re-index";
     }
   });
 
@@ -1206,13 +1206,13 @@ function runChunking() {
       <span class="wf-chunk-index-pill">#${i}</span>
       <span class="wf-chunk-meta">chars ${ch.start}" ${ch.end} . len ${ch.text.length}</span>
     </div>
-    <div style="font-size:12px;color:var(--text-secondary)">${escapeHtmlWF(ch.text.slice(0,120))}${ch.text.length>120?"-¦":""}</div>`;
+    <div style="font-size:12px;color:var(--text-secondary)">${escapeHtmlWF(ch.text.slice(0,120))}${ch.text.length>120?"...":""}</div>`;
     list.appendChild(div);
   });
   if (chunks.length > 20) {
     const more = document.createElement("div");
     more.style.cssText = "font-size:11px;color:var(--text-muted);text-align:center;padding:6px";
-    more.textContent = `-¦ and ${chunks.length - 20} more chunks`;
+    more.textContent = `... and ${chunks.length - 20} more chunks`;
     list.appendChild(more);
   }
 }
@@ -1281,11 +1281,11 @@ function renderChunkVis(text, chunks) {
     html += `<span class="wf-chunk-token ${cls}${ovCls}">${slice}</span>`;
     i = j;
   }
-  if (text.length > 2000) html += `<span style="color:var(--text-muted)"> -¦(first 2000 chars shown)</span>`;
+  if (text.length > 2000) html += `<span style="color:var(--text-muted)"> ...(first 2000 chars shown)</span>`;
   vis.innerHTML = html;
 }
 
-// â-â- D â-â-
+// -D --
 function setupEmbeddingModule() {
   const sel = document.getElementById("wfEmbedChunkSel");
   if (!sel) return;
@@ -1297,7 +1297,7 @@ function setupEmbeddingModule() {
     const note = document.getElementById("wfEmbedCustomNote");
     const text = inp?.value?.trim();
     if (!text) return;
-    if (note) note.textContent = "â³ Embedding-¦";
+    if (note) note.textContent = " Embedding...";
     wfLog("info", `Custom embed request: "${text.slice(0,50)}"`);
     try {
       // Use the query-trace endpoint to get a real embedding indirectly
@@ -1311,12 +1311,12 @@ function setupEmbeddingModule() {
         // For custom text, show a note - we don't get back the raw vector but we
         // confirm it was embedded and show it found something
         const d = await r.json();
-        if (note) note.textContent = `âx Text embedded via nomic-embed-text. Found ${(d.chunks||[]).length} similar chunk(s). Vector visualization shows a stored chunk - your text's vector isn't stored in ChromaDB.`;
-        document.getElementById("wfEmbedTextSnip").textContent = text.slice(0, 60) + (text.length > 60 ? "-¦" : "");
+        if (note) note.textContent = `x Text embedded via nomic-embed-text. Found ${(d.chunks||[]).length} similar chunk(s). Vector visualization shows a stored chunk - your text's vector isn't stored in ChromaDB.`;
+        document.getElementById("wfEmbedTextSnip").textContent = text.slice(0, 60) + (text.length > 60 ? "..." : "");
         wfLog("info", `Custom text embedded, top match: ${d.chunks?.[0]?.source || "none"}`);
       } else { throw new Error("HTTP " + r.status); }
     } catch (err) {
-      if (note) note.textContent = "âO " + err.message;
+      if (note) note.textContent = "O " + err.message;
       wfLog("error", "Custom embed failed: " + err.message);
     }
   });
@@ -1421,13 +1421,13 @@ function renderEmbeddingViz() {
   };
 }
 
-// â-â- E (Matrix) â-â-
+// -E (Matrix) --
 async function activateMatrix() {
   await loadEmbeddings();
   const vecs = WF.embedding.vectors || [];
   const shape = WF.embedding.shape || [vecs.length, vecs[0]?.length || 0];
   document.getElementById("wfMatrixShape").textContent =
-    `${shape[0]} Ã- ${shape[1]}`;
+    `${shape[0]} x ${shape[1]}`;
 
   if (vecs.length === 0) {
     document.getElementById("wfMatrix3dInfo").textContent = "0";
@@ -1435,7 +1435,7 @@ async function activateMatrix() {
     return;
   }
 
-  // Sample for 3D view: max 40 chunks Ã- 64 dims
+  // Sample for 3D view: max 40 chunks x 64 dims
   const MAX_ROWS = 40, MAX_DIMS = 64;
   const rows3d = Math.min(vecs.length, MAX_ROWS);
   const dims3d = Math.min(vecs[0]?.length || 0, MAX_DIMS);
@@ -1447,9 +1447,9 @@ async function activateMatrix() {
   const allVals = data3d.flat();
   const maxAbs = Math.max(...allVals.map(Math.abs), 0.001);
 
-  wfLog("info", `Matrix 3D: ${rows3d} chunks Ã- ${dims3d} dims, maxAbs=${maxAbs.toFixed(3)}`);
+  wfLog("info", `Matrix 3D: ${rows3d} chunks x ${dims3d} dims, maxAbs=${maxAbs.toFixed(3)}`);
 
-  // â-â- 2D heatmap â-â-
+  // -2D heatmap --
   const canvas2d = document.getElementById("wfMatrixCanvas");
   if (canvas2d) {
     const W2 = canvas2d.clientWidth || 800;
@@ -1496,16 +1496,16 @@ async function activateMatrix() {
     });
   }
 
-  // â-â- 3D rotating bar chart â-â-
+  // -3D rotating bar chart --
   const canvas3d = document.getElementById("wfMatrix3dCanvas");
   if (!canvas3d) return;
 
   // Camera state
   const cam = { rotX: 0.4, rotY: -0.6, zoom: 1.0, dragging: false, lastX: 0, lastY: 0 };
 
-  // â-â- Pure JS 3D math â-â-
+  // -Pure JS 3D math --
   function mulMat(a, b) {
-    // 4Ã-4 matrix multiply (row-major)
+    // 4x4 matrix multiply (row-major)
     const r = new Float32Array(16);
     for (let i = 0; i < 4; i++)
       for (let j = 0; j < 4; j++)
@@ -1759,10 +1759,10 @@ async function activateMatrix() {
     draw(); // redraw in case canvas was resized
   });
 
-  wfLog("info", `Matrix 3D ready: ${rows3d} chunks Ã- ${dims3d} dims`);
+  wfLog("info", `Matrix 3D ready: ${rows3d} chunks x ${dims3d} dims`);
 }
 
-// â-â- E (Vector Space) â-â-
+// -E (Vector Space) --
 async function activateVectorSpace() {
   await loadProjection();
   const canvas = document.getElementById("wfScatterCanvas");
@@ -1832,7 +1832,7 @@ function renderScatter() {
   });
 }
 
-// â-â- F â-â-
+// -F --
 function activateStorage() {
   const cfg = WF.config || {};
   const status = WF.status?.rag || {};
@@ -1862,8 +1862,8 @@ function activateStorage() {
       const d = await r.json();
       if (!r.ok) throw new Error(d.error);
       document.getElementById("wfRecId").textContent = d.id;
-      document.getElementById("wfRecDoc").textContent = d.document + (d.document.length >= 300 ? "-¦" : "");
-      document.getElementById("wfRecEmbed").textContent = `[${d.embedding.map(v=>v.toFixed(4)).join(", ")}, -¦ ${d.dims} floats total]`;
+      document.getElementById("wfRecDoc").textContent = d.document + (d.document.length >= 300 ? "..." : "");
+      document.getElementById("wfRecEmbed").textContent = `[${d.embedding.map(v=>v.toFixed(4)).join(", ")}, ... ${d.dims} floats total]`;
       document.getElementById("wfRecSource").textContent = d.source;
       document.getElementById("wfRecChunkIdx").textContent = d.chunk_index;
       wfLog("info", `Record loaded: ${d.id}`);
@@ -1877,7 +1877,7 @@ function activateStorage() {
   document.getElementById("wfStorageLoadBtn")?.click();
 }
 
-// â-â- G â-â-
+// -G --
 function setupPromptModule() {
   const btn = document.getElementById("wfPromptAssembleBtn");
   if (!btn) return;
@@ -1901,7 +1901,7 @@ async function assemblePrompt() {
   if (!box) return;
 
   if (!question) {
-    box.textContent = "Type a question above-¦";
+    box.textContent = "Type a question above...";
     document.getElementById("wfPromptCounter").textContent = "0 chars";
     return;
   }
@@ -1915,7 +1915,7 @@ async function assemblePrompt() {
 
   const spinner = document.getElementById("wfPromptSpinner");
   if (spinner) spinner.style.display = "inline";
-  box.textContent = "Retrieving-¦";
+  box.textContent = "Retrieving...";
 
   try {
     const r = await fetch("/api/workflow/query-trace", {
@@ -1948,7 +1948,7 @@ async function assemblePrompt() {
             <span style="font-size:11px;color:var(--accent-burgundy);font-family:var(--font-mono)">${escapeHtmlWF(c.source)}</span>
             <span class="wf-chunk-meta">L2=${c.distance}</span>
           </div>
-          <div style="font-size:12px;color:var(--text-secondary);margin-top:4px">${escapeHtmlWF(c.text.slice(0,150))}-¦</div>`;
+          <div style="font-size:12px;color:var(--text-secondary);margin-top:4px">${escapeHtmlWF(c.text.slice(0,150))}...</div>`;
           chunksEl.appendChild(div);
         });
       } else if (chunksCard) {
@@ -1956,7 +1956,7 @@ async function assemblePrompt() {
       }
     } else { throw new Error("HTTP " + r.status); }
   } catch (err) {
-    const mock = `Retrieved Local Document Context:\n[1] Source: local_rag_architecture.md (chunk 0)\nThe RAG pipeline uses chunk_size=500, chunk_overlap=100 by default-¦\n\nUser Question: ${question}\n\nAnswer using the retrieved context above, citing the relevant source filenames.`;
+    const mock = `Retrieved Local Document Context:\n[1] Source: local_rag_architecture.md (chunk 0)\nThe RAG pipeline uses chunk_size=500, chunk_overlap=100 by default...\n\nUser Question: ${question}\n\nAnswer using the retrieved context above, citing the relevant source filenames.`;
     box.innerHTML = `<span class="wf-prompt-section context">${escapeHtmlWF(mock)}</span>`;
     document.getElementById("wfPromptCounter").textContent = mock.length + " chars (demo)";
     document.getElementById("wfPromptChunksCard").style.display = "none";
@@ -1966,7 +1966,7 @@ async function assemblePrompt() {
   }
 }
 
-// â-â- H â-â-
+// -H --
 function setupAgentModule() {
   document.getElementById("wfAnimateReactBtn")?.addEventListener("click", animateReactLoop);
   document.getElementById("wfResetReactBtn")?.addEventListener("click", resetReactLoop);
@@ -2002,7 +2002,7 @@ function setupAgentModule() {
 async function runTool(tool, cardEl) {
   const resultEl = document.getElementById(`wfToolResult-${tool.name}`);
   if (!resultEl) return;
-  resultEl.textContent = "Running-¦";
+  resultEl.textContent = "Running...";
   wfLog("info", `MCP tool call: ${tool.name}`);
   try {
     // Build args from input field if present
@@ -2062,7 +2062,7 @@ function resetReactLoop() {
   });
 }
 
-// â-â- I â-â-
+// -I --
 function setupToggleMatrix() {
   document.querySelectorAll(".wf-toggle-cell").forEach(cell => {
     cell.addEventListener("click", () => {
@@ -2076,7 +2076,7 @@ function setupToggleMatrix() {
   document.querySelector(".wf-toggle-cell")?.click();
 }
 
-// â-â- J â-â-
+// -J --
 function setupSseModule() {
   document.getElementById("wfSseSimBtn")?.addEventListener("click", () => simulateSse(false));
   document.getElementById("wfSseToolBtn")?.addEventListener("click", () => simulateSse(true));
@@ -2127,13 +2127,13 @@ async function simulateSse(toolCallMode) {
     }
     await addFrame("done", {
       sources: ["local_rag_architecture.md"],
-      chunks: [{ source:"local_rag_architecture.md", chunk_index:0, text:"chunk text-¦", distance:0.142 }],
+      chunks: [{ source:"local_rag_architecture.md", chunk_index:0, text:"chunk text...", distance:0.142 }],
       latency_ms: 1240, provider:"ollama", model:"qwen2.5:3b",
     }, 300);
   }
 }
 
-// â-â- K â-â-
+// -K --
 function setupLiveModule() {
   const runBtn = document.getElementById("wfLiveRunBtn");
   const stopBtn = document.getElementById("wfLiveStopBtn");
@@ -2275,7 +2275,7 @@ function showWaterfall(timings, totalMs) {
   });
 }
 
-// â-â- Vector Space module HTML (needs canvas) â-â-
+// -Vector Space module HTML (needs canvas) --
 // We build it here rather than inline because we reference IDs
 function buildModuleE_Extra() {
   // Already in the HTML via buildModuleE() but we need to wire the scatter canvas
@@ -2300,9 +2300,9 @@ function buildModuleE_Extra() {
   }, 200);
 }
 
-// ===========================================================
+// ===========================================================
 // 8. Tooltips
-// ===========================================================
+// ===========================================================
 function attachTooltips() {
   const tip = document.createElement("div");
   tip.className = "wf-tooltip";
@@ -2329,17 +2329,17 @@ function attachTooltips() {
   });
 }
 
-// ===========================================================
+// ===========================================================
 // 9. Helpers
-// ===========================================================
+// ===========================================================
 function escapeHtmlWF(str) {
   if (typeof str !== "string") return String(str);
   return str.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
 }
 
-// ===========================================================
+// ===========================================================
 // 10. Debug Log System (Fix #11)
-// ===========================================================
+// ===========================================================
 const WF_LOGS = [];
 
 function wfLog(level, msg) {
@@ -2365,11 +2365,11 @@ function buildLogDrawer() {
   drawer.hidden = true;
   drawer.innerHTML = `
     <div class="wf-log-header">
-      <span class="wf-log-title">ð> Debug Logs</span>
+      <span class="wf-log-title">> Debug Logs</span>
       <div style="display:flex;gap:6px">
         <button class="wf-ctrl-btn" id="wfLogClearBtn" style="padding:3px 8px;font-size:11px">Clear</button>
         <button class="wf-ctrl-btn" id="wfLogCopyBtn" style="padding:3px 8px;font-size:11px">Copy</button>
-        <button class="wf-ctrl-btn" id="wfLogCloseBtn" style="padding:3px 8px;font-size:11px">âx</button>
+        <button class="wf-ctrl-btn" id="wfLogCloseBtn" style="padding:3px 8px;font-size:11px">x</button>
       </div>
     </div>
     <div class="wf-log-body" id="wfLogBody"></div>
@@ -2407,7 +2407,7 @@ function addLogToggleBtn() {
   btn.className = "wf-ctrl-btn";
   btn.id = "wfLogsBtn";
   btn.title = "Debug logs";
-  btn.innerHTML = "ð> Logs";
+  btn.innerHTML = "> Logs";
   btn.addEventListener("click", () => {
     const drawer = document.getElementById("wfLogDrawer");
     if (!drawer) { buildLogDrawer(); document.getElementById("wfLogDrawer").hidden = false; return; }
@@ -2427,9 +2427,9 @@ function addLogToggleBtn() {
   controls.appendChild(btn);
 }
 
-// ===========================================================
+// ===========================================================
 // 11. Drag-resize nav panel (Fix #1)
-// ===========================================================
+// ===========================================================
 function setupDragResize() {
   const handle = document.getElementById("wfResizeHandle");
   const nav = document.getElementById("wfNav");
