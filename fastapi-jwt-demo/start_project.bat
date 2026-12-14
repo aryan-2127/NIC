@@ -25,8 +25,8 @@ if not exist "%PROJECT_DIR%.venv\Scripts\uvicorn.exe" (
     if errorlevel 1 goto setup_failed
 )
 
-start "App B - port 8002" /D "%PROJECT_DIR%" cmd /k ""%PROJECT_DIR%.venv\Scripts\python.exe" -m uvicorn app_b.main:app --host 0.0.0.0 --port 8002"
-start "App A - port 8001" /D "%PROJECT_DIR%" cmd /k ""%PROJECT_DIR%.venv\Scripts\python.exe" -m uvicorn app_a.main:app --host 0.0.0.0 --port 8001"
+start "App B - port 8002" /D "%PROJECT_DIR%" cmd /k "call ""%PROJECT_DIR%.venv\Scripts\activate.bat"" && python -m uvicorn app_b.main:app --host 0.0.0.0 --port 8002"
+start "App A - port 8001" /D "%PROJECT_DIR%" cmd /k "call ""%PROJECT_DIR%.venv\Scripts\activate.bat"" && python -m uvicorn app_a.main:app --host 0.0.0.0 --port 8001"
 
 echo.
 echo Both apps have been opened in separate terminal windows.
@@ -43,3 +43,4 @@ echo Setup failed. Read the message above, fix the issue, then run this file aga
 echo This window will stay open so you can read the error.
 pause
 exit /b 1
+
