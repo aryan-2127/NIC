@@ -1,0 +1,11 @@
+# Local environment files and Python artifacts
+.env
+.venv/
+__pycache__/
+*.py[cod]
+
+# Editor and operating system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
