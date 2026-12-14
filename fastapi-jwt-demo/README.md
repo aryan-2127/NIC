@@ -228,4 +228,132 @@ Open `.env` and set `JWT_SECRET` to a long random value. Both services read this
 - `.gitignore` excludes `.env`, the virtual environment, Python caches, and editor/OS files.
 - `PRESENTATION.md` explains the demo flow and expected responses.
 
+### =>Project workflow, step by step
 
+Use the project in `E:\ARYAN\NIC\fastapi-jwt-demo`. Its `start_project.bat` starts both apps. App A runs on port `8001`; App B runs on port `8002`.
+
+### 1. Start the apps
+
+Double-click `start_project.bat`. It opens two app windows:
+
+- **App B** waits for requests on port `8002`.
+- **App A** waits for requests on port `8001`.
+
+Keep both windows open. You can visit `/docs` for either app to try its API routes in a browser.
+
+### 2. Log in through App A
+
+In Postman, send a `POST` request to:
+
+```text
+http://localhost:8001/login
+```
+
+Include Alice’s credentials in the JSON body:
+
+```json
+{
+  "username": "alice",
+  "password": "alice123"
+}
+```
+
+App A checks the username and password. If they match, it creates a signed JWT and returns it as `access_token`.
+
+Think of this token as a temporary pass. It says who logged in and what role they have. Alice’s role is `user`.
+
+### 3. Send Alice’s token with a protected request
+
+In Postman, open **Authorization**, choose **Bearer Token**, and paste Alice’s `access_token` into the Token field.
+
+Now send:
+
+```text
+GET http://localhost:8001/aggregate
+```
+
+Postman sends Alice’s token along with the request. The token tells App A who is calling.
+
+### 4. App A checks the token
+
+Before running the `/aggregate` route, App A’s authentication code checks the token:
+
+- Is a token present?
+- Is its signature valid?
+- Has it expired?
+- Does it contain a recognized role?
+
+If there’s no valid token, App A responds **401 Unauthorized** and stops there.
+
+### 5. App A gathers data
+
+Once the token passes validation, App A starts three requests at the same time:
+
+1. Fetch a todo from JSONPlaceholder.
+2. Fetch a user from JSONPlaceholder.
+3. Call App B’s `/protected-data` route.
+
+When calling App B, App A forwards Alice’s same token in the `Authorization` header. App A does this server to server.
+
+### 6. App B checks Alice’s token too
+
+App B independently validates the forwarded token. It doesn’t just assume that App A’s request is allowed.
+
+Alice has the `user` role, which is allowed for `/protected-data`, so App B starts two public API requests of its own:
+
+1. Fetch a post.
+2. Fetch a comment.
+
+App B combines those results with Alice’s verified identity and returns them to App A.
+
+### 7. App A combines everything
+
+App A receives App B’s response and combines it with its two JSONPlaceholder results. Postman displays the final JSON response.
+
+In the response body, look for:
+
+```text
+app_b → verified_user
+```
+
+That section shows that App B checked the token and identified Alice as a `user`.
+
+### 8. See the role check reject Alice
+
+Keep Alice’s token and send:
+
+```text
+GET http://localhost:8001/admin-proxy
+```
+
+App A sees that Alice is authenticated, but her role is `user`; this route requires `admin`. So App A responds **403 Forbidden** and does not forward the request.
+
+App B also has an admin-only route, `/admin-only`. Alice’s token should get **403** there too.
+
+### 9. Try the admin flow
+
+Log in again through App A, this time with:
+
+```json
+{
+  "username": "admin",
+  "password": "admin123"
+}
+```
+
+Use the new token in Postman. It has the `admin` role.
+
+Now `/admin-proxy` on App A should succeed. App A forwards the admin token to App B’s `/admin-only` route, App B validates it, and the restricted data comes back through App A. Expect **200 OK**.
+
+### What the status codes mean
+
+- **200** — request succeeded.
+- **401** — token is missing, invalid, or expired.
+- **403** — token is valid, but its role cannot access that route.
+- **502** — an external API call failed.
+
+The main path is:
+
+```text
+Postman → App A → App B → App A → Postman
+```
