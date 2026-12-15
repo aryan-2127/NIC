@@ -204,6 +204,10 @@ class LocalVectorStore:
             ],
         )
 
+    def delete_source(self, source: str) -> None:
+        """Remove every indexed chunk belonging to one relative document path."""
+        self._collection.delete(where={"source": source})
+
     def query(
         self,
         query_embedding: list[float],

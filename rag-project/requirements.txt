@@ -6,6 +6,10 @@ python-dotenv
 # Starlette + Uvicorn power the web UI and SSE streaming endpoint
 starlette
 uvicorn
+fastapi
+PyJWT
+passlib[bcrypt]
+python-multipart
 
 # ── LLM / embedding ───────────────────────────────────────────────────────────
 ollama

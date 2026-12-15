@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import json
+import mimetypes
 
 from agentscope.agent import Agent, ReActConfig
 from agentscope.event import ReplyEndEvent, TextBlockDeltaEvent, TextBlockEndEvent
@@ -23,6 +24,8 @@ from agentscope.permission import PermissionContext
 from agentscope.permission._types import PermissionMode
 from agentscope.state import AgentState
 from agentscope.tool import FunctionTool, Toolkit
+from fastapi import Depends, FastAPI, HTTPException
+from pydantic import BaseModel, Field
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, StreamingResponse
@@ -35,6 +38,7 @@ from assistant_agent import (
     build_rag_tool,
 )
 from local_assistant.config import BASE_DIR, AssistantConfig, load_config
+from local_assistant.auth import AuthContext, User, get_current_user, require_roles
 from local_assistant.logging_config import REQUEST_ID_VAR, setup_logging
 from local_assistant.mcp import MCPServerConfig, MCPSessionManager
 from local_assistant.mcp.server import get_current_datetime as _get_current_datetime_fn
@@ -164,6 +168,7 @@ async def lifespan(app: Starlette):
                 if tool is not None:
                     tool.is_read_only = True
     app.state.runtime = runtime
+    app.state.auth = AuthContext(config)
     warm_task = asyncio.create_task(_warm_index())
     try:
         async with mcp_server.session_manager.run():
@@ -176,6 +181,11 @@ async def lifespan(app: Starlette):
 
 async def serve_index(_request: Request) -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html")
+
+
+async def serve_login(_request: Request) -> FileResponse:
+    """Serve the themed browser login screen."""
+    return FileResponse(STATIC_DIR / "login.html")
 
 
 async def api_status(request: Request) -> JSONResponse:
@@ -553,6 +563,54 @@ async def api_read_doc(request: Request) -> JSONResponse:
             "size_bytes": target.stat().st_size,
             "content": content,
         }
+    )
+
+
+async def _delete_document(runtime: AppRuntime, filename: str) -> JSONResponse:
+    """Remove a document from disk and delete its matching vector records."""
+    try:
+        target = _resolve_doc_path(runtime.config.docs_dir, filename)
+    except PermissionError:
+        return JSONResponse({"error": "Access denied."}, status_code=403)
+    if not target.is_file() or target.suffix.lower() not in SUPPORTED_EXTENSIONS:
+        return JSONResponse({"error": "Document not found."}, status_code=404)
+    source = target.relative_to(runtime.config.docs_dir.resolve()).as_posix()
+    try:
+        await asyncio.to_thread(runtime.rag.store.delete_source, source)
+        target.unlink()
+    except OSError as exc:
+        logger.exception("Failed to remove document %s", source)
+        return JSONResponse({"error": "Could not remove the document."}, status_code=500)
+    except Exception as exc:
+        logger.exception("Failed to remove indexed chunks for %s", source)
+        return JSONResponse({"error": "Could not remove the document from the index."}, status_code=500)
+    return JSONResponse(
+        {
+            "status": "deleted",
+            "filename": source,
+            "docs": _list_docs_metadata(runtime.config.docs_dir),
+            "chunks_count": runtime.rag.store.count(),
+        }
+    )
+
+
+async def api_read_original_doc(request: Request) -> FileResponse | JSONResponse:
+    """Stream an allowed source file inline for the authenticated document viewer."""
+    runtime: AppRuntime = request.app.state.runtime
+    filename = request.path_params["filename"]
+    try:
+        target = _resolve_doc_path(runtime.config.docs_dir, filename)
+    except PermissionError:
+        return JSONResponse({"error": "Access denied."}, status_code=403)
+    if not target.is_file() or target.suffix.lower() not in SUPPORTED_EXTENSIONS:
+        return JSONResponse({"error": "Original document not found."}, status_code=404)
+    media_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+    if target.suffix.lower() in {".txt", ".md"} and media_type == "application/octet-stream":
+        media_type = "text/plain; charset=utf-8"
+    return FileResponse(
+        target,
+        media_type=media_type,
+        headers={"Content-Disposition": "inline"},
     )
 
 
@@ -982,6 +1040,7 @@ _mcp_endpoint = MCPStreamableHTTPEndpoint(mcp_server.streamable_http_app())
 
 routes = [
     Route("/", serve_index, methods=["GET"]),
+    Route("/login", serve_login, methods=["GET"]),
     Route("/api/status", api_status, methods=["GET"]),
     Route("/api/chat", api_chat, methods=["POST"]),
     Route("/api/chat/stream", api_chat_stream, methods=["POST"]),
@@ -989,6 +1048,7 @@ routes = [
     Route("/api/reset", api_reset, methods=["POST"]),
     Route("/api/reindex", api_reindex, methods=["POST"]),
     Route("/api/docs/upload", api_upload_doc, methods=["POST"]),
+    Route("/api/docs-original/{filename:path}", api_read_original_doc, methods=["GET"]),
     Route("/api/docs/{filename:path}", api_read_doc, methods=["GET"]),
     Route("/api/workflow/config", api_workflow_config, methods=["GET"]),
     Route("/api/workflow/chunks", api_workflow_chunks, methods=["GET"]),
@@ -1002,6 +1062,145 @@ routes = [
     Mount("/static", app=StaticFiles(directory=STATIC_DIR), name="static"),
 ]
 
+app = FastAPI(
+    title="Local RAG Studio API",
+    description="Authenticated API for searching document passages indexed by Local RAG Studio.",
+    version="1.0.0",
+    lifespan=lifespan,
+    openapi_tags=[
+        {"name": "Auth", "description": "Credential exchange and bearer tokens."},
+        {"name": "Document Search", "description": "Search indexed document passages."},
+        {"name": "Knowledge Base", "description": "Admin-only document management."},
+    ],
+)
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1)
+    password: str = Field(min_length=1)
+
+
+class LoginResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    role: str
+    expires_in: int
+
+
+class DocumentSearchRequest(BaseModel):
+    query: str = Field(min_length=1, description="Natural-language query for indexed documents")
+    top_k: int | None = Field(default=None, ge=1, le=20)
+
+
+class SearchResult(BaseModel):
+    source: str
+    chunk_index: int
+    content: str
+    distance: float
+    similarity_score: float
+
+
+class DocumentSearchResponse(BaseModel):
+    query: str
+    total_results: int
+    latency_ms: float
+    results: list[SearchResult]
+
+
+class DocumentDeleteResponse(BaseModel):
+    status: str
+    filename: str
+    docs: list[dict[str, Any]]
+    chunks_count: int
+
+
+@app.post(
+    "/api/auth/login",
+    response_model=LoginResponse,
+    tags=["Auth"],
+    summary="Exchange credentials for a JWT",
+    responses={401: {"description": "Invalid username or password."}},
+)
+async def api_login(payload: LoginRequest, request: Request) -> LoginResponse:
+    """Authenticate a configured user and issue a short-lived bearer token."""
+    auth: AuthContext = request.app.state.auth
+    user = auth.authenticate(payload.username, payload.password)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Invalid username or password.")
+    return LoginResponse(
+        access_token=auth.create_access_token(user),
+        role=user.role,
+        expires_in=auth.expire_minutes * 60,
+    )
+
+
+@app.post(
+    "/api/documents/search",
+    response_model=DocumentSearchResponse,
+    tags=["Document Search"],
+    summary="Search indexed document passages",
+    responses={
+        401: {"description": "Missing, invalid, or expired bearer token."},
+        403: {"description": "Authenticated account lacks the required role."},
+        503: {"description": "The retrieval service is unavailable."},
+    },
+)
+async def api_documents_search(
+    payload: DocumentSearchRequest,
+    request: Request,
+    user: User = Depends(require_roles("user", "admin")),
+) -> DocumentSearchResponse:
+    """Return the nearest indexed chunks; does not expose direct filesystem access."""
+    del user
+    query = payload.query.strip()
+    if not query:
+        raise HTTPException(status_code=422, detail="Query cannot be empty.")
+    runtime: AppRuntime = request.app.state.runtime
+    top_k = payload.top_k or runtime.config.top_k
+    started = time.perf_counter()
+    try:
+        chunks = await asyncio.to_thread(runtime.rag.retrieve, query, top_k)
+    except Exception as exc:
+        logger.exception("Document search API failed")
+        raise HTTPException(status_code=503, detail="Document search is temporarily unavailable.") from exc
+    results = [
+        SearchResult(
+            source=c.source,
+            chunk_index=c.chunk_index,
+            content=c.text,
+            distance=c.distance,
+            similarity_score=round(100 / (1 + c.distance * 0.5), 2),
+        )
+        for c in chunks
+    ]
+    return DocumentSearchResponse(
+        query=query,
+        total_results=len(results),
+        latency_ms=round((time.perf_counter() - started) * 1000, 2),
+        results=results,
+    )
+
+
+@app.delete(
+    "/api/docs/{filename:path}",
+    response_model=DocumentDeleteResponse,
+    tags=["Knowledge Base"],
+    summary="Remove a document and its indexed passages",
+    responses={
+        401: {"description": "Missing, invalid, or expired bearer token."},
+        403: {"description": "Admin role required."},
+        404: {"description": "Document not found."},
+    },
+)
+async def api_documents_delete(
+    filename: str,
+    request: Request,
+    user: User = Depends(require_roles("admin")),
+) -> JSONResponse:
+    """Delete one document from the knowledge base. Admin access is required."""
+    del user
+    return await _delete_document(request.app.state.runtime, filename)
+
 
 class RequestIdMiddleware:
     """Pure ASGI middleware that binds a short request_id without buffering SSE/MCP streams."""
@@ -1013,6 +1212,35 @@ class RequestIdMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        path = scope.get("path", "")
+        if path.startswith("/api/") and path != "/api/auth/login":
+            headers = {
+                key.decode("latin1").lower(): value.decode("latin1")
+                for key, value in scope.get("headers", [])
+            }
+            authorization = headers.get("authorization", "")
+            scheme, _, token = authorization.partition(" ")
+            try:
+                if scheme.lower() != "bearer" or not token:
+                    raise HTTPException(status_code=401, detail="Missing bearer token.")
+                auth = getattr(app.state, "auth", None)
+                if auth is None:
+                    raise HTTPException(status_code=401, detail="Authentication is unavailable.")
+                principal = auth.decode_access_token(token)
+                admin_only = (
+                    path in {"/api/reset", "/api/reindex", "/api/docs/upload"}
+                    or (scope.get("method") == "DELETE" and path.startswith("/api/docs/"))
+                )
+                if admin_only and principal.role != "admin":
+                    raise HTTPException(status_code=403, detail="Admin role required.")
+            except HTTPException as exc:
+                response = JSONResponse(
+                    {"detail": exc.detail},
+                    status_code=exc.status_code,
+                    headers=exc.headers,
+                )
+                await response(scope, receive, send)
+                return
         token = REQUEST_ID_VAR.set(uuid.uuid4().hex[:8])
         try:
             await self.app(scope, receive, send)
@@ -1020,7 +1248,7 @@ class RequestIdMiddleware:
             REQUEST_ID_VAR.reset(token)
 
 
-app = Starlette(routes=routes, lifespan=lifespan)
+app.router.routes.extend(routes)
 app.add_middleware(RequestIdMiddleware)
 
 if __name__ == "__main__":

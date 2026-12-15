@@ -377,7 +377,11 @@ You can also run a **standalone vector search** using the search box at the top 
 
 ### Document Modal
 
-Clicking any filename (in the sidebar list, a source citation pill, or a chunk card) opens a full-screen reader showing the document's raw extracted text.
+Clicking any filename (in the sidebar list, a source citation pill, or a chunk card) opens the document reader with its extracted text. Use **Find in document** to highlight matching text; the solid warm-yellow highlight keeps the text readable. Click **View original** to open the source PDF, image, text, or Markdown file in a new browser tab. The browser may ask to allow pop-ups.
+
+The Knowledge Base panel starts wider and has a draggable edge to adjust its width. Drag the small horizontal handle below the document list to change how much vertical space the list uses; both sizes are remembered in the browser. Admins see a remove control beside each file. Removing a file asks for confirmation, deletes it from `docs/`, and removes its indexed passages. Regular users cannot upload, re-index, remove files, or reset the knowledge base.
+
+Use the prominent **Sign out** button in the sidebar to end the current tab's session.
 
 ---
 
@@ -804,6 +808,8 @@ According to local_rag_architecture.md, the RAG pipeline works as follows...
 3. The file is saved to docs/ and automatically indexed -- only the new file is embedded, existing chunks are untouched
 4. The document count and chunk count in the sidebar update immediately
 
+Uploading, re-indexing, and removing documents require an admin account. Admins can remove a file with the trash control beside its name in the Knowledge Base list; the app confirms before deleting both the source file and its indexed chunks. Changes to the server code require restarting the app with `START.bat` because the launcher does not enable automatic reload.
+
 ### Via the File System
 
 1. Copy the file into the docs/ directory
@@ -946,3 +952,16 @@ The web UI (`http://127.0.0.1:8000`) includes an interactive **Workflow** sectio
 - **Embedding Matrix (2D Heatmap & 3D Rotate)**: Interactive 3-axis 3D canvas (`X: Chunk Index`, `Y: Embed Value`, `Z: Dimension`) and 2D heatmap view.
 - **Vector Space & ChromaDB Storage**: 2D/3D vector projection and stored chunk inspection.
 - **Prompt Assembly, Agent & MCP Tools, Toggle Matrix, SSE Inspector, and Run Live**: Step-by-step ReAct loop animation, MCP tool tester, and live SSE token stream inspector.
+
+## Document Search API
+
+The API documentation is available at `http://127.0.0.1:8000/docs` (Swagger UI) and `http://127.0.0.1:8000/redoc` while the server is running. Swagger documents the JWT login, document search, and admin-only document deletion routes.
+
+The browser app uses a themed sign-in page at `http://127.0.0.1:8000/login`. The prominent **Sign out** button ends the current tab's session; expired sessions return to the sign-in page.
+
+1. Set `JWT_SECRET` in `.env` to a long random value and configure accounts with `APP_USERS=username:password:role,...` (`user` or `admin`). If `APP_USERS` is unset, demo accounts are available: `alice` / `alice123` (user) and `admin` / `admin123` (admin). Replace these before use outside a local demo.
+2. Call `POST /api/auth/login` with `{"username":"alice","password":"alice123"}` to receive an access token. The same credentials can be used on the browser sign-in page.
+3. Click **Authorize** in Swagger and enter the token, or pass it as `Authorization: Bearer <token>`.
+4. Call `POST /api/documents/search` with `{"query":"your question","top_k":3}`. It searches the indexed chunks and returns source filename, chunk index, content, distance, and similarity score.
+
+The authenticated client search API returns passages from documents already indexed by this application; it does not grant direct filesystem access. Existing browser UI routes, including `POST /api/search`, retain their paths and response formats and require a bearer token. The browser stores the token for the current tab session. Regular users can search and chat; only admins can upload, re-index, reset, or delete a document. Upload uses the existing `POST /api/docs/upload` route. `DELETE /api/docs/{filename}` removes that file and its indexed chunks; the source file is permanently removed from `docs/`.

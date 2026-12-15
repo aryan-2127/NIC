@@ -1,3 +1,34 @@
+(function enableApiAuthentication() {
+  const originalFetch = window.fetch.bind(window);
+
+
+  async function getAccessToken() {
+    let token = sessionStorage.getItem("localRagAccessToken");
+    if (token) return token;
+    window.location.replace("/login");
+    throw new Error("Sign in is required to use Local RAG Studio.");
+
+  }
+
+  window.fetch = async (input, init = {}) => {
+    const requestUrl = new URL(typeof input === "string" ? input : input.url, window.location.href);
+    if (!requestUrl.pathname.startsWith("/api/") || requestUrl.pathname === "/api/auth/login") {
+      return originalFetch(input, init);
+    }
+    const token = await getAccessToken();
+    const headers = new Headers(input instanceof Request ? input.headers : undefined);
+    new Headers(init.headers).forEach((value, key) => headers.set(key, value));
+    headers.set("Authorization", `Bearer ${token}`);
+    let response = await originalFetch(input, { ...init, headers });
+    if (response.status === 401) {
+      sessionStorage.removeItem("localRagAccessToken");
+      sessionStorage.removeItem("localRagRole");
+      window.location.replace("/login?expired=1");
+    }
+    return response;
+  };
+})();
+
 const state = {
   provider: "ollama",
   busy: false,
@@ -9,6 +40,7 @@ const els = {
   sidebar: document.getElementById("sidebar"),
   toggleSidebarBtn: document.getElementById("toggleSidebarBtn"),
   newChatBtn: document.getElementById("newChatBtn"),
+  logoutBtn: document.getElementById("logoutBtn"),
   ollamaStatusPill: document.getElementById("ollamaStatusPill"),
   ollamaStatusText: document.getElementById("ollamaStatusText"),
   donutSegments: document.getElementById("donutSegments"),
@@ -19,6 +51,8 @@ const els = {
   docCountBadge: document.getElementById("docCountBadge"),
   docsList: document.getElementById("docsList"),
   docUploadInput: document.getElementById("docUploadInput"),
+  uploadDocBtn: document.getElementById("uploadDocBtn"),
+  adminOnlyNote: document.getElementById("adminOnlyNote"),
   reindexBtn: document.getElementById("reindexBtn"),
   mcpToolsList: document.getElementById("mcpToolsList"),
   ollamaModelTag: document.getElementById("ollamaModelTag"),
@@ -42,6 +76,7 @@ const els = {
   docModalBody: document.getElementById("docModalBody"),
   docSearchInput: document.getElementById("docSearchInput"),
   docMatchCount: document.getElementById("docMatchCount"),
+  viewOriginalDocBtn: document.getElementById("viewOriginalDocBtn"),
   copyDocBtn: document.getElementById("copyDocBtn"),
   closeDocModalBtn: document.getElementById("closeDocModalBtn"),
   toastContainer: document.getElementById("toastContainer"),
@@ -54,6 +89,23 @@ function showToast(message, isError = false) {
   els.toastContainer.appendChild(toast);
   setTimeout(() => toast.remove(), 3800);
 }
+
+function applyRolePermissions(role) {
+  const canManageKnowledgeBase = role === "admin";
+  els.docUploadInput.disabled = !canManageKnowledgeBase;
+  els.reindexBtn.disabled = !canManageKnowledgeBase;
+  els.uploadDocBtn.setAttribute("aria-disabled", String(!canManageKnowledgeBase));
+  els.uploadDocBtn.title = canManageKnowledgeBase
+    ? "Upload a document to the knowledge base"
+    : "Admin access is required to upload documents";
+  els.reindexBtn.title = canManageKnowledgeBase
+    ? "Rebuild ChromaDB vector index"
+    : "Admin access is required to re-index documents";
+  els.adminOnlyNote.hidden = canManageKnowledgeBase;
+}
+
+window.addEventListener("localrag:role", (event) => applyRolePermissions(event.detail.role));
+applyRolePermissions(sessionStorage.getItem("localRagRole"));
 
 function formatBytes(bytes) {
   if (bytes < 1024) return `${bytes} B`;
@@ -151,19 +203,63 @@ function renderDocsList(docs) {
   }
 
   for (const doc of docs) {
-    const btn = document.createElement("button");
-    btn.className = "doc-item";
-    btn.type = "button";
-    btn.title = `Open ${doc.name}`;
-    btn.innerHTML = `
+    const row = document.createElement("div");
+    row.className = "doc-item";
+    const openButton = document.createElement("button");
+    openButton.className = "doc-open";
+    openButton.type = "button";
+    openButton.title = `Open ${doc.name}`;
+    openButton.innerHTML = `
       <span class="doc-item-left">
         <span class="doc-ext ${escapeHtml(doc.ext)}">${escapeHtml(doc.ext)}</span>
         <span class="doc-name">${escapeHtml(doc.name)}</span>
       </span>
       <span class="doc-size">${formatBytes(doc.size_bytes)}</span>
     `;
-    btn.addEventListener("click", () => openDocModal(doc.name));
-    els.docsList.appendChild(btn);
+    openButton.addEventListener("click", () => openDocModal(doc.name));
+    row.appendChild(openButton);
+    if (sessionStorage.getItem("localRagRole") === "admin") {
+      const deleteButton = document.createElement("button");
+      deleteButton.className = "doc-delete-btn";
+      deleteButton.type = "button";
+      deleteButton.title = `Remove ${doc.name}`;
+      deleteButton.setAttribute("aria-label", `Remove ${doc.name}`);
+      deleteButton.innerHTML = `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M8 6V4h4v2m2 0-.7 10H6.7L6 6m2.5 3v4m3-4v4" /></svg>`;
+      deleteButton.addEventListener("click", () => removeDocument(doc.name));
+      row.appendChild(deleteButton);
+    }
+    els.docsList.appendChild(row);
+  }
+}
+
+async function removeDocument(filename) {
+  if (sessionStorage.getItem("localRagRole") !== "admin") {
+    showToast("Only an admin can remove documents.", true);
+    return;
+  }
+  if (!window.confirm(`Remove “${filename}” from the knowledge base? Its indexed passages will also be deleted.`)) return;
+  try {
+    const encoded = filename.split("/").map(encodeURIComponent).join("/");
+    const response = await fetch(`/api/docs/${encoded}`, { method: "DELETE" });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      if (response.status === 405) {
+        showToast("Restart Local RAG Studio to load document removal support.", true);
+        return;
+      }
+      if (response.status === 403) {
+        showToast("Only an admin can remove documents. Sign out and use an admin account.", true);
+        return;
+      }
+      showToast(data.error || data.detail || "Could not remove the document.", true);
+      return;
+    }
+    renderDocsList(data.docs || []);
+    renderTelemetryDonut(data.docs || [], data.chunks_count ?? 0);
+    if (currentDocFilename === filename) els.docModal.hidden = true;
+    showToast(`Removed ${filename} and its indexed passages.`);
+  } catch {
+    showToast("Document removal failed.", true);
   }
 }
 
@@ -404,6 +500,7 @@ async function sendQuestion(question) {
 }
 
 let currentDocRawText = "";
+let currentDocFilename = "";
 
 function renderDocModalContent(query = "") {
   const raw = currentDocRawText || "(Empty document)";
@@ -434,6 +531,7 @@ async function openDocModal(filename) {
     }
     els.docModalTitle.textContent = data.name;
     els.docModalSize.textContent = formatBytes(data.size_bytes);
+    currentDocFilename = filename;
     currentDocRawText = data.content || "";
     els.docSearchInput.value = "";
     renderDocModalContent("");
@@ -442,6 +540,30 @@ async function openDocModal(filename) {
     showToast("Failed to load document", true);
   }
 }
+
+els.viewOriginalDocBtn.addEventListener("click", async () => {
+  if (!currentDocFilename) return;
+  const previewWindow = window.open("about:blank", "_blank");
+  if (!previewWindow) {
+    showToast("Allow pop-ups to view the original file.", true);
+    return;
+  }
+  previewWindow.opener = null;
+  try {
+    const encoded = currentDocFilename.split("/").map(encodeURIComponent).join("/");
+    const response = await fetch(`/api/docs-original/${encoded}`);
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new Error(data.error || "Could not open the original file.");
+    }
+    const objectUrl = URL.createObjectURL(await response.blob());
+    previewWindow.location.replace(objectUrl);
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 300000);
+  } catch (error) {
+    previewWindow.close();
+    showToast(error.message || "Could not open the original file.", true);
+  }
+});
 
 els.docSearchInput.addEventListener("input", () => {
   renderDocModalContent(els.docSearchInput.value.trim());
@@ -486,13 +608,23 @@ els.newChatBtn.addEventListener("click", () => {
   fetch("/api/reset", { method: "POST" }).catch(() => {});
 });
 
+els.logoutBtn.addEventListener("click", () => {
+  sessionStorage.removeItem("localRagAccessToken");
+  sessionStorage.removeItem("localRagRole");
+  window.location.replace("/login");
+});
+
 els.reindexBtn.addEventListener("click", async () => {
+  if (sessionStorage.getItem("localRagRole") !== "admin") {
+    showToast("Only an admin can re-index documents.", true);
+    return;
+  }
   els.reindexBtn.classList.add("spinning");
   try {
     const res = await fetch("/api/reindex", { method: "POST" });
     const data = await res.json();
     if (!res.ok) {
-      showToast(data.error || "Re-index failed", true);
+      showToast(data.detail || data.error || "Re-index failed", true);
       return;
     }
     renderDocsList(data.docs || []);
@@ -506,6 +638,11 @@ els.reindexBtn.addEventListener("click", async () => {
 });
 
 els.docUploadInput.addEventListener("change", async () => {
+  if (sessionStorage.getItem("localRagRole") !== "admin") {
+    els.docUploadInput.value = "";
+    showToast("Only an admin can upload documents.", true);
+    return;
+  }
   const file = els.docUploadInput.files?.[0];
   if (!file) return;
   const form = new FormData();
@@ -516,7 +653,7 @@ els.docUploadInput.addEventListener("change", async () => {
     const res = await fetch("/api/docs/upload", { method: "POST", body: form });
     const data = await res.json();
     if (!res.ok) {
-      showToast(data.error || "Upload failed", true);
+      showToast(data.detail || data.error || "Upload failed", true);
       return;
     }
     renderDocsList(data.docs || []);
@@ -606,6 +743,10 @@ function initPanelResizers() {
   const sidebarResizer = document.getElementById("sidebarResizer");
   const inspectorResizer = document.getElementById("inspectorResizer");
   const root = document.documentElement;
+  const savedSidebarWidth = Number(localStorage.getItem("localRagSidebarWidth"));
+  if (savedSidebarWidth >= 220 && savedSidebarWidth <= 480) {
+    root.style.setProperty("--sidebar-w", `${savedSidebarWidth}px`);
+  }
 
   function attachDrag(handle, onMove) {
     if (!handle) return;
@@ -628,6 +769,7 @@ function initPanelResizers() {
   attachDrag(sidebarResizer, (x) => {
     const w = Math.max(220, Math.min(480, x));
     root.style.setProperty("--sidebar-w", `${w}px`);
+    localStorage.setItem("localRagSidebarWidth", String(w));
   });
 
   attachDrag(inspectorResizer, (x) => {
@@ -636,7 +778,40 @@ function initPanelResizers() {
   });
 }
 
+function initDocsListResizer() {
+  const handle = document.getElementById("docsListResizer");
+  const docsList = document.getElementById("docsList");
+  const root = document.documentElement;
+  if (!handle || !docsList) return;
+  const savedHeight = Number(localStorage.getItem("localRagDocsListHeight"));
+  if (savedHeight >= 140 && savedHeight <= 700) {
+    root.style.setProperty("--docs-list-h", `${savedHeight}px`);
+  }
+  handle.addEventListener("pointerdown", (event) => {
+    event.preventDefault();
+    const startY = event.clientY;
+    const startHeight = docsList.getBoundingClientRect().height;
+    handle.classList.add("dragging");
+    const move = (moveEvent) => {
+      const maximum = Math.min(700, Math.round(window.innerHeight * 0.7));
+      const height = Math.max(140, Math.min(maximum, startHeight + moveEvent.clientY - startY));
+      root.style.setProperty("--docs-list-h", `${height}px`);
+      localStorage.setItem("localRagDocsListHeight", String(height));
+    };
+    const stop = () => {
+      handle.classList.remove("dragging");
+      document.removeEventListener("pointermove", move);
+      document.removeEventListener("pointerup", stop);
+      document.removeEventListener("pointercancel", stop);
+    };
+    document.addEventListener("pointermove", move);
+    document.addEventListener("pointerup", stop);
+    document.addEventListener("pointercancel", stop);
+  });
+}
+
 initPanelResizers();
+initDocsListResizer();
 fetchStatus();
 
 // ── Resizable inspector panel ────────────────────────────

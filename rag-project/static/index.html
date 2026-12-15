@@ -53,6 +53,10 @@
           </svg>
           <span>New Chat</span>
         </button>
+        <button class="btn-sign-out" id="logoutBtn" type="button">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8 4H4.5v12H8m3-3 3-3-3-3m3 3H7" /></svg>
+          <span>Sign out</span>
+        </button>
       </div>
 
       <!-- Knowledge Base Telemetry Card -->
@@ -113,8 +117,10 @@
             </button>
           </div>
         </div>
+        <span class="admin-only-note" id="adminOnlyNote" role="note" hidden>Admin access required to upload or re-index</span>
         <div class="docs-list" id="docsList"></div>
       </div>
+      <div class="docs-list-resizer" id="docsListResizer" role="separator" aria-orientation="horizontal" aria-label="Resize document list" title="Drag to resize the document list"></div>
 
       <!-- Active MCP Tools -->
       <div class="sidebar-section mcp-section">
@@ -354,6 +360,7 @@
         <div class="modal-actions">
           <input type="text" id="docSearchInput" class="modal-search-input" placeholder="Find in document…" autocomplete="off" />
           <span class="modal-match-count mono" id="docMatchCount"></span>
+          <button class="modal-action-btn modal-original-btn" id="viewOriginalDocBtn" title="Open the uploaded source file in a new tab">View original</button>
           <button class="modal-action-btn" id="copyDocBtn" title="Copy extracted text">Copy</button>
           <button class="icon-btn" id="closeDocModalBtn" title="Close document preview">
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8">

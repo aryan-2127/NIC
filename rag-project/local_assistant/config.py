@@ -31,6 +31,10 @@ class AssistantConfig:
     log_max_bytes: int
     log_backup_count: int
     log_user_content: bool
+    jwt_secret: str
+    jwt_algorithm: str
+    jwt_expire_minutes: int
+    app_users: str
 
 
 def _resolve_path(raw: str, base_dir: Path) -> Path:
@@ -66,4 +70,8 @@ def load_config(env_path: Path | None = None) -> AssistantConfig:
         log_max_bytes=int(os.getenv("LOG_MAX_BYTES", "5242880")),
         log_backup_count=int(os.getenv("LOG_BACKUP_COUNT", "5")),
         log_user_content=os.getenv("LOG_USER_CONTENT", "false").strip().lower() in {"1", "true", "yes", "on"},
+        jwt_secret=os.getenv("JWT_SECRET", "").strip(),
+        jwt_algorithm=os.getenv("JWT_ALGORITHM", "HS256").strip() or "HS256",
+        jwt_expire_minutes=max(1, int(os.getenv("JWT_EXPIRE_MINUTES", "60"))),
+        app_users=os.getenv("APP_USERS", "").strip(),
     )
